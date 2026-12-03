@@ -16,11 +16,15 @@ Clock (``0xF8``) tempo in BPM using ``PIT0`` channel 1.
 Display Behaviour
 -----------------
 
-* **Theme**: Black background (``#000000``) with green text (``#00FF00``).
+* **Theme**: Black background (``#000000``) with green UI chrome and
+  colour-coded MIDI message rows.
 * **Header bar (RT Clock status)**:
   * Displays ``RT CLOCK RX`` and the calculated BPM in **GREEN** when MIDI
     Real-Time Clock pulses (``0xF8``) are present (``SYNCING...`` during the
-    initial block-average warm-up).
+    48-pulse block-average warm-up).
+  * Uses ``CONFIG_MIDI1_CLOCK_MEAS_BLOCKAVG_SIZE=48`` (2 quarter-note beats at
+    24 PPQN) and updates steady-state numeric BPM text every 500 ms while
+    rendering presence and sync state transitions immediately.
   * Displays ``RT CLOCK RX  NO CLOCK`` in **RED** when no ``0xF8`` pulse has
     been received within 500 ms.
   * Includes touch buttons for **PAUSE / RESUME** (freezes the message
@@ -31,6 +35,18 @@ Display Behaviour
     (``0xF8``), including Channel Voice, Channel Mode, System Common,
     System Exclusive summaries, and System Real-Time messages (including
     Active Sensing ``0xFE``).
+  * Message colour scheme:
+    * Note On: Green (``#00FF00``)
+    * Note Off: Grey (``#9E9E9E``)
+    * Control Change: Orange (``#FF9800``)
+    * Channel Mode: Deep Orange (``#FF6D00``)
+    * Program Change: Cyan (``#00E5FF``)
+    * Pitch Wheel: Yellow (``#FFEB3B``)
+    * Channel / Poly Aftertouch: Magenta (``#E040FB``)
+    * System Common: Light Blue (``#64B5F6``)
+    * System Exclusive: White (``#FFFFFF``)
+    * System Real-Time (Start/Continue/Stop/Reset): Coral Red (``#FF5252``)
+    * Active Sensing: Slate Grey (``#607D8B``)
   * Uses a fixed 32-message circular FIFO (no dynamic memory allocation). When
     full, the oldest entry is overwritten so retained history never exceeds 32
     messages.

@@ -31,8 +31,8 @@
 /** @brief Default sleep interval in milliseconds when LVGL runs on a workqueue. */
 #define MIDIMON_UI_WORKQUEUE_SLEEP_MS	50U
 
-/** @brief Size of the flat text buffer holding up to 32 newline-separated lines. */
-#define MIDIMON_UI_LOG_BUF_LEN		((MIDIMON_FIFO_CAPACITY * MIDIMON_FIFO_LINE_MAX_LEN) + 1U)
+/** @brief Minimum interval in milliseconds between steady-state BPM text redraws. */
+#define MIDIMON_UI_BPM_REFRESH_MS	500U
 
 /**
  * @brief Callback invoked when the user taps the CLEAR button on the touch screen.
@@ -63,10 +63,16 @@ struct midimon_ui_ctx {
 	lv_obj_t *clear_btn;
 	/** @brief Label inside the clear button. */
 	lv_obj_t *clear_btn_label;
-	/** @brief Vertically scrollable container for the 32-message log viewport. */
+	/** @brief Vertically scrollable flex container for the 32-message log viewport. */
 	lv_obj_t *log_cont;
-	/** @brief Multiline label rendering the current FIFO contents in green text. */
-	lv_obj_t *log_label;
+	/** @brief Placeholder label shown when the 32-message FIFO is empty. */
+	lv_obj_t *empty_label;
+	/** @brief Pre-allocated per-message labels for colour-coded FIFO rendering. */
+	lv_obj_t *row_labels[MIDIMON_FIFO_CAPACITY];
+	/** @brief Last rendered message type per row to avoid redundant style updates. */
+	enum midimon_msg_type row_types[MIDIMON_FIFO_CAPACITY];
+	/** @brief Flags indicating whether @ref row_types holds a valid colour state. */
+	bool row_colour_valid[MIDIMON_FIFO_CAPACITY];
 	/** @brief Callback invoked when the CLEAR button is clicked. */
 	midimon_ui_clear_cb_t clear_cb;
 	/** @brief Opaque user data passed to @ref clear_cb. */
@@ -79,10 +85,10 @@ struct midimon_ui_ctx {
 	bool clock_rendered;
 	/** @brief Last rendered RT clock status used to avoid redundant LVGL updates. */
 	struct midimon_clock_status last_clock_status;
-	/** @brief Last FIFO revision rendered into @ref log_label. */
+	/** @brief Uptime in milliseconds of the last rendered BPM numeric value. */
+	int64_t last_bpm_update_ms;
+	/** @brief Last FIFO revision rendered into @ref row_labels. */
 	uint32_t last_rendered_revision;
-	/** @brief Scratch buffer for concatenating up to 32 FIFO lines. */
-	char log_buf[MIDIMON_UI_LOG_BUF_LEN];
 };
 
 /**
@@ -102,7 +108,9 @@ int midimon_ui_init(struct midimon_ui_ctx *ctx,
  * @brief Update the RT CLOCK RX indicator and BPM readout in the header bar.
  *
  * Displays GREEN text and indicator dot when RT clock is present, and RED when
- * no RT clock is present. Skips LVGL updates when the state is unchanged.
+ * no RT clock is present. Presence and sync state changes take effect
+ * immediately; steady-state numeric BPM updates are throttled to
+ * MIDIMON_UI_BPM_REFRESH_MS.
  *
  * @param ctx Pointer to the initialised UI context.
  * @param status Pointer to the current RT clock status snapshot.
@@ -121,7 +129,7 @@ bool midimon_ui_needs_log_refresh(struct midimon_ui_ctx *ctx,
 				  uint32_t current_revision);
 
 /**
- * @brief Render the 32-message FIFO snapshot into the scrollable green-on-black viewport.
+ * @brief Render the 32-message FIFO snapshot into the scrollable colour-coded viewport.
  *
  * Automatically scrolls to the newest message at the bottom unless the viewport
  * is currently paused.
