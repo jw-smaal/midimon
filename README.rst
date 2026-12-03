@@ -1,0 +1,87 @@
+MIDI 1.0 Monitor for NXP FRDM-MCXE31B
+=====================================
+
+Overview
+--------
+
+This Zephyr RTOS application implements a MIDI 1.0 serial monitor for the NXP
+FRDM-MCXE31B board paired with the LCD-PAR-S035 parallel display shield
+(480x320 ST7796S TFT with GT911 capacitive touch controller).
+
+It uses the ``zephyr_midi1`` module APIs (``midi1_serial``,
+``midi1_clock_meas_cntr``, and ``zephyr/midi1/note.h``) to receive and decode
+MIDI 1.0 messages on ``LPUART2`` at 31250 baud and measure incoming Real-Time
+Clock (``0xF8``) tempo in BPM using ``PIT0`` channel 1.
+
+Display Behaviour
+-----------------
+
+* **Theme**: Black background (``#000000``) with green text (``#00FF00``).
+* **Header bar (RT Clock status)**:
+  * Displays ``RT CLOCK RX`` and the calculated BPM in **GREEN** when MIDI
+    Real-Time Clock pulses (``0xF8``) are present (``SYNCING...`` during the
+    initial block-average warm-up).
+  * Displays ``RT CLOCK RX  NO CLOCK`` in **RED** when no ``0xF8`` pulse has
+    been received within 500 ms.
+  * Includes touch buttons for **PAUSE / RESUME** (freezes the message
+    viewport for inspection while keeping RT clock monitoring active) and
+    **CLEAR** (empties the 32-message FIFO and viewport).
+* **Message viewport**:
+  * Displays all received MIDI 1.0 messages except ``RT_TIMING_CLOCK``
+    (``0xF8``), including Channel Voice, Channel Mode, System Common,
+    System Exclusive summaries, and System Real-Time messages (including
+    Active Sensing ``0xFE``).
+  * Uses a fixed 32-message circular FIFO (no dynamic memory allocation). When
+    full, the oldest entry is overwritten so retained history never exceeds 32
+    messages.
+  * Scrolls vertically by touch and auto-scrolls to the newest entry at the
+    bottom when not paused.
+
+Hardware Connections
+--------------------
+
+* **Display Shield**: NXP ``LCD-PAR-S035`` attached to the FRDM-MCXE31B 8080
+  parallel LCD header.
+* **MIDI 1.0 DIN-5 Interface** (via custom 3.3 V opto-isolated MIDI PCB):
+  * ``LPUART2_RX``: ``PTA8`` (Arduino header ``D0``)
+  * ``LPUART2_TX``: ``PTA9`` (Arduino header ``D1``)
+  * Baud rate: ``31250`` bps (8N1)
+* **Console UART**: ``LPUART5`` via the on-board MCU-Link USB port at
+  ``115200`` bps.
+
+Building
+--------
+
+From this directory:
+
+.. code-block:: console
+
+   ./compile_mcxe31b.sh
+
+Or invoke ``west`` directly:
+
+.. code-block:: console
+
+   west build -b frdm_mcxe31b --shield lcd_par_s035_8080
+
+Flashing
+--------
+
+Flash the compiled image manually using ``west``:
+
+.. code-block:: console
+
+   west flash
+
+Source Layout
+-------------
+
+* ``src/main.c`` -- Application initialisation and main LVGL update loop.
+* ``src/midimon_fifo.h``, ``src/midimon_fifo.c`` -- Mutex-protected 32-entry
+  circular FIFO.
+* ``src/midimon_midi.h``, ``src/midimon_midi.c`` -- ``midi1_serial`` RX parser
+  thread, message decoder, and ``midi1_clock_meas_cntr`` BPM / timeout monitor.
+* ``src/midimon_ui.h``, ``src/midimon_ui.c`` -- LVGL screen layout, RT clock
+  status bar, touch controls, and scrollable message viewport.
+* ``boards/frdm_mcxe31b.overlay`` -- Devicetree bindings for ``LPUART2``,
+  ``PIT0`` channel 1, ``midi1_serial``, and ``midi1_clock_meas_cntr``.

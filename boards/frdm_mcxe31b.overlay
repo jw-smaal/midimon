@@ -1,0 +1,42 @@
+/*
+ * Copyright 2026 Jan-Willem Smaal <usenet@gispen.org>
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/**
+ * @file frdm_mcxe31b.overlay
+ * @author Jan-Willem Smaal <usenet@gispen.org>
+ * @date 2026-12-03
+ * @brief Devicetree overlay for MIDI 1.0 monitor on NXP FRDM-MCXE31B.
+ *
+ * Binds midi1_serial to LPUART2 (PTA8 RX / PTA9 TX on Arduino D0/D1) at
+ * 31250 baud and binds midi1_clock_meas_cntr to PIT0 channel 1 for hardware
+ * BPM measurement of incoming MIDI Real-Time Clock (0xF8) pulses.
+ */
+
+/ {
+	midi1_serial_0: midi1-serial-0 {
+		compatible = "midi1_serial";
+		uart = <&lpuart_2>;
+		status = "okay";
+	};
+
+	midi1_clock_meas_cntr_0: midi1-clock-meas-cntr-0 {
+		compatible = "midi1_clock_meas_cntr";
+		counter = <&pit_0_channel1>;
+		status = "okay";
+	};
+};
+
+&lpuart_2 {
+	status = "okay";
+	current-speed = <31250>;
+};
+
+&pit_0 {
+	status = "okay";
+};
+
+&pit_0_channel1 {
+	status = "okay";
+};

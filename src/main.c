@@ -1,0 +1,126 @@
+/*
+ * Copyright 2026 Jan-Willem Smaal <usenet@gispen.org>
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/**
+ * @file main.c
+ * @author Jan-Willem Smaal <usenet@gispen.org>
+ * @date 2026-12-03
+ * @brief MIDI 1.0 monitor application for NXP FRDM-MCXE31B with LCD-PAR-S035.
+ */
+
+#include <errno.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <string.h>
+#include <zephyr/device.h>
+#include <zephyr/kernel.h>
+#include <zephyr/logging/log.h>
+
+#include "midimon_fifo.h"
+#include "midimon_midi.h"
+#include "midimon_ui.h"
+
+LOG_MODULE_REGISTER(app_midimon, CONFIG_LOG_DEFAULT_LEVEL);
+
+/** @brief Maximum main loop sleep duration in milliseconds for responsive UI updates. */
+#define APP_UI_MAX_SLEEP_MS	40U
+
+/** @brief Minimum main loop sleep duration in milliseconds to avoid busy waiting. */
+#define APP_UI_MIN_SLEEP_MS	1U
+
+/**
+ * @brief Encapsulated application context combining FIFO, MIDI receiver, and UI.
+ */
+struct midimon_app_ctx {
+	struct midimon_fifo fifo;
+	struct midimon_midi_ctx midi_ctx;
+	struct midimon_ui_ctx ui_ctx;
+};
+
+K_THREAD_STACK_DEFINE(midimon_rx_thread_stack, MIDIMON_MIDI_THREAD_STACK_SIZE);
+
+static void on_ui_clear_requested(void *user_data)
+{
+	struct midimon_app_ctx *ctx = (struct midimon_app_ctx *)user_data;
+
+	if (ctx == NULL) {
+		return;
+	}
+
+	midimon_fifo_clear(&ctx->fifo);
+}
+
+int main(void)
+{
+	static struct midimon_app_ctx app_ctx;
+	static struct midimon_fifo_snapshot fifo_snapshot;
+	const struct device *midi_serial_dev;
+	const struct device *clock_meas_dev;
+	struct midimon_clock_status clock_status;
+	uint32_t current_rev;
+	uint32_t sleep_ms;
+	int ret;
+
+	memset(&app_ctx, 0, sizeof(app_ctx));
+
+	ret = midimon_fifo_init(&app_ctx.fifo);
+	if (ret < 0) {
+		LOG_ERR("FIFO initialisation failed (err %d)", ret);
+		return ret;
+	}
+
+	midi_serial_dev = DEVICE_DT_GET(DT_NODELABEL(midi1_serial_0));
+	clock_meas_dev = DEVICE_DT_GET(DT_NODELABEL(midi1_clock_meas_cntr_0));
+
+	ret = midimon_midi_init(&app_ctx.midi_ctx,
+				midi_serial_dev,
+				clock_meas_dev,
+				&app_ctx.fifo);
+	if (ret < 0) {
+		LOG_ERR("MIDI subsystem initialisation failed (err %d)", ret);
+		return ret;
+	}
+
+	ret = midimon_ui_init(&app_ctx.ui_ctx, on_ui_clear_requested, &app_ctx);
+	if (ret < 0) {
+		LOG_ERR("MIDI monitor UI initialisation failed (err %d)", ret);
+		return ret;
+	}
+
+	ret = midimon_midi_start(&app_ctx.midi_ctx,
+				 midimon_rx_thread_stack,
+				 K_THREAD_STACK_SIZEOF(midimon_rx_thread_stack));
+	if (ret < 0) {
+		LOG_ERR("Failed to start MIDI RX thread (err %d)", ret);
+		return ret;
+	}
+
+	LOG_INF("MIDI 1.0 monitor running on LPUART2 (31250 baud)");
+
+	while (true) {
+		midimon_midi_get_clock_status(&app_ctx.midi_ctx, &clock_status);
+		midimon_ui_update_clock(&app_ctx.ui_ctx, &clock_status);
+
+		current_rev = midimon_fifo_get_revision(&app_ctx.fifo);
+		if (midimon_ui_needs_log_refresh(&app_ctx.ui_ctx, current_rev)) {
+			ret = midimon_fifo_snapshot(&app_ctx.fifo, &fifo_snapshot);
+			if (ret == 0) {
+				midimon_ui_update_messages(&app_ctx.ui_ctx, &fifo_snapshot);
+			}
+		}
+
+		sleep_ms = midimon_ui_process();
+		if (sleep_ms > APP_UI_MAX_SLEEP_MS) {
+			sleep_ms = APP_UI_MAX_SLEEP_MS;
+		}
+		if (sleep_ms < APP_UI_MIN_SLEEP_MS) {
+			sleep_ms = APP_UI_MIN_SLEEP_MS;
+		}
+
+		k_msleep(sleep_ms);
+	}
+
+	return 0;
+}

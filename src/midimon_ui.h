@@ -1,0 +1,142 @@
+/*
+ * Copyright 2026 Jan-Willem Smaal <usenet@gispen.org>
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/**
+ * @file midimon_ui.h
+ * @author Jan-Willem Smaal <usenet@gispen.org>
+ * @date 2026-12-03
+ * @brief LVGL MIDI monitor user interface for LCD-PAR-S035 (480x320).
+ */
+
+#ifndef MIDIMON_UI_H_
+#define MIDIMON_UI_H_
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <lvgl.h>
+#include <zephyr/device.h>
+
+#include "midimon_fifo.h"
+#include "midimon_midi.h"
+
+/** @brief Display horizontal resolution in pixels (LCD-PAR-S035 landscape). */
+#define MIDIMON_UI_SCREEN_WIDTH		480
+
+/** @brief Display vertical resolution in pixels (LCD-PAR-S035 landscape). */
+#define MIDIMON_UI_SCREEN_HEIGHT	320
+
+/** @brief Default sleep interval in milliseconds when LVGL runs on a workqueue. */
+#define MIDIMON_UI_WORKQUEUE_SLEEP_MS	50U
+
+/** @brief Size of the flat text buffer holding up to 32 newline-separated lines. */
+#define MIDIMON_UI_LOG_BUF_LEN		((MIDIMON_FIFO_CAPACITY * MIDIMON_FIFO_LINE_MAX_LEN) + 1U)
+
+/**
+ * @brief Callback invoked when the user taps the CLEAR button on the touch screen.
+ *
+ * @param user_data Opaque caller context pointer registered in midimon_ui_init().
+ */
+typedef void (*midimon_ui_clear_cb_t)(void *user_data);
+
+/**
+ * @brief Encapsulated LVGL state and widget handles for the MIDI monitor screen.
+ */
+struct midimon_ui_ctx {
+	/** @brief Zephyr display device handle. */
+	const struct device *display_dev;
+	/** @brief Active LVGL root screen object. */
+	lv_obj_t *screen;
+	/** @brief Fixed top status bar container. */
+	lv_obj_t *header_panel;
+	/** @brief Coloured indicator dot showing RT clock presence (RED or GREEN). */
+	lv_obj_t *rt_clock_dot;
+	/** @brief Label showing "RT CLOCK RX" status and calculated BPM. */
+	lv_obj_t *rt_clock_label;
+	/** @brief Touch button toggling message viewport pause/resume. */
+	lv_obj_t *pause_btn;
+	/** @brief Label inside the pause/resume button. */
+	lv_obj_t *pause_btn_label;
+	/** @brief Touch button clearing the 32-message FIFO and viewport. */
+	lv_obj_t *clear_btn;
+	/** @brief Label inside the clear button. */
+	lv_obj_t *clear_btn_label;
+	/** @brief Vertically scrollable container for the 32-message log viewport. */
+	lv_obj_t *log_cont;
+	/** @brief Multiline label rendering the current FIFO contents in green text. */
+	lv_obj_t *log_label;
+	/** @brief Callback invoked when the CLEAR button is clicked. */
+	midimon_ui_clear_cb_t clear_cb;
+	/** @brief Opaque user data passed to @ref clear_cb. */
+	void *clear_user_data;
+	/** @brief True when automatic viewport updates are paused by the user. */
+	bool paused;
+	/** @brief True when a resume or clear event requires an immediate redraw. */
+	bool force_log_refresh;
+	/** @brief True once the RT clock header has been rendered at least once. */
+	bool clock_rendered;
+	/** @brief Last rendered RT clock status used to avoid redundant LVGL updates. */
+	struct midimon_clock_status last_clock_status;
+	/** @brief Last FIFO revision rendered into @ref log_label. */
+	uint32_t last_rendered_revision;
+	/** @brief Scratch buffer for concatenating up to 32 FIFO lines. */
+	char log_buf[MIDIMON_UI_LOG_BUF_LEN];
+};
+
+/**
+ * @brief Initialise the display device and build the MIDI monitor LVGL screen.
+ *
+ * @param ctx Pointer to the UI context to initialise.
+ * @param clear_cb Optional callback invoked when the CLEAR touch button is pressed.
+ * @param clear_user_data Opaque user data passed to @p clear_cb.
+ * @return 0 on success, -EINVAL if @p ctx is NULL, -ENODEV if the display is
+ *         not ready, or a negative errno from display_blanking_off().
+ */
+int midimon_ui_init(struct midimon_ui_ctx *ctx,
+		    midimon_ui_clear_cb_t clear_cb,
+		    void *clear_user_data);
+
+/**
+ * @brief Update the RT CLOCK RX indicator and BPM readout in the header bar.
+ *
+ * Displays GREEN text and indicator dot when RT clock is present, and RED when
+ * no RT clock is present. Skips LVGL updates when the state is unchanged.
+ *
+ * @param ctx Pointer to the initialised UI context.
+ * @param status Pointer to the current RT clock status snapshot.
+ */
+void midimon_ui_update_clock(struct midimon_ui_ctx *ctx,
+			     const struct midimon_clock_status *status);
+
+/**
+ * @brief Determine whether the message viewport should be refreshed from the FIFO.
+ *
+ * @param ctx Pointer to the initialised UI context.
+ * @param current_revision Current monotonic revision reported by the FIFO.
+ * @return True if the viewport should be redrawn, false otherwise.
+ */
+bool midimon_ui_needs_log_refresh(struct midimon_ui_ctx *ctx,
+				  uint32_t current_revision);
+
+/**
+ * @brief Render the 32-message FIFO snapshot into the scrollable green-on-black viewport.
+ *
+ * Automatically scrolls to the newest message at the bottom unless the viewport
+ * is currently paused.
+ *
+ * @param ctx Pointer to the initialised UI context.
+ * @param snapshot Chronological snapshot of the FIFO contents.
+ */
+void midimon_ui_update_messages(struct midimon_ui_ctx *ctx,
+				const struct midimon_fifo_snapshot *snapshot);
+
+/**
+ * @brief Run one iteration of LVGL's timer and input handler.
+ *
+ * @return Suggested sleep duration in milliseconds before the next call.
+ */
+uint32_t midimon_ui_process(void);
+
+#endif /* MIDIMON_UI_H_ */
