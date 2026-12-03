@@ -8,10 +8,20 @@ This Zephyr RTOS application implements a MIDI 1.0 serial monitor for the NXP
 FRDM-MCXE31B board paired with the LCD-PAR-S035 parallel display shield
 (480x320 ST7796S TFT with GT911 capacitive touch controller).
 
-It uses the ``zephyr_midi1`` module APIs (``midi1_serial``,
-``midi1_clock_meas_cntr``, and ``zephyr/midi1/note.h``) to receive and decode
-MIDI 1.0 messages on ``LPUART2`` at 31250 baud and measure incoming Real-Time
-Clock (``0xF8``) tempo in BPM using ``PIT0`` channel 1.
+It depends on the `zephyr-midi1 <https://github.com/jw-smaal/zephyr-midi1>`_
+Zephyr module for the required MIDI 1.0 serial driver (``midi1_serial``),
+hardware clock measurement driver (``midi1_clock_meas_cntr``), and note naming
+helpers (``zephyr/midi1/note.h``) to receive and decode MIDI 1.0 messages on
+``LPUART2`` at 31250 baud and measure incoming Real-Time Clock (``0xF8``) tempo
+in BPM using ``PIT0`` channel 1.
+
+Dependencies
+------------
+
+* **MIDI 1.0 and Clock Drivers**: The ``zephyr-midi1`` Zephyr module must be
+  installed in the Zephyr workspace (e.g. under ``modules/lib/midi1`` or
+  configured via ``west.yml`` / ``ZEPHYR_EXTRA_MODULES``):
+  https://github.com/jw-smaal/zephyr-midi1
 
 Display Behaviour
 -----------------
@@ -29,7 +39,7 @@ Display Behaviour
     been received within 500 ms.
   * Includes touch buttons for **PAUSE / RESUME** (freezes the message
     viewport for inspection while keeping RT clock monitoring active) and
-    **CLEAR** (empties the 32-message FIFO and viewport).
+    **CLEAR** (empties the 64-message FIFO, viewport, and bottom footer).
 * **Message viewport**:
   * Displays all received MIDI 1.0 messages except ``RT_TIMING_CLOCK``
     (``0xF8``), including Channel Voice, Channel Mode, System Common,
@@ -47,11 +57,19 @@ Display Behaviour
     * System Exclusive: White (``#FFFFFF``)
     * System Real-Time (Start/Continue/Stop/Reset): Coral Red (``#FF5252``)
     * Active Sensing: Slate Grey (``#607D8B``)
-  * Uses a fixed 32-message circular FIFO (no dynamic memory allocation). When
-    full, the oldest entry is overwritten so retained history never exceeds 32
+  * Uses a fixed 64-message circular FIFO (no dynamic memory allocation). When
+    full, the oldest entry is overwritten so retained history never exceeds 64
     messages.
   * Scrolls vertically by touch and auto-scrolls to the newest entry at the
     bottom when not paused.
+* **Footer bar (last RAW MIDI message & 3rd-byte level bar)**:
+  * Displays the most recent non-clock RAW MIDI message in hexadecimal
+    (``RAW: xx xx xx``), coloured by message type.
+  * Displays a ``0..127`` progress bar and numeric value readout driven solely
+    by the 3rd byte of 3-byte MIDI messages (Note On/Off velocity, CC/Channel
+    Mode value, Poly Aftertouch pressure, Pitch Wheel MSB, Song Position MSB);
+    for 1-byte, 2-byte, and SysEx messages, the bar resets to ``0`` and shows
+    ``---``.
 
 Hardware Connections
 --------------------
@@ -93,7 +111,7 @@ Source Layout
 -------------
 
 * ``src/main.c`` -- Application initialisation and main LVGL update loop.
-* ``src/midimon_fifo.h``, ``src/midimon_fifo.c`` -- Mutex-protected 32-entry
+* ``src/midimon_fifo.h``, ``src/midimon_fifo.c`` -- Mutex-protected 64-entry
   circular FIFO.
 * ``src/midimon_midi.h``, ``src/midimon_midi.c`` -- ``midi1_serial`` RX parser
   thread, message decoder, and ``midi1_clock_meas_cntr`` BPM / timeout monitor.

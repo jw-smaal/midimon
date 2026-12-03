@@ -59,13 +59,13 @@ struct midimon_ui_ctx {
 	lv_obj_t *pause_btn;
 	/** @brief Label inside the pause/resume button. */
 	lv_obj_t *pause_btn_label;
-	/** @brief Touch button clearing the 32-message FIFO and viewport. */
+	/** @brief Touch button clearing the 64-message FIFO, viewport, and footer. */
 	lv_obj_t *clear_btn;
 	/** @brief Label inside the clear button. */
 	lv_obj_t *clear_btn_label;
-	/** @brief Vertically scrollable flex container for the 32-message log viewport. */
+	/** @brief Vertically scrollable flex container for the 64-message log viewport. */
 	lv_obj_t *log_cont;
-	/** @brief Placeholder label shown when the 32-message FIFO is empty. */
+	/** @brief Placeholder label shown when the 64-message FIFO is empty. */
 	lv_obj_t *empty_label;
 	/** @brief Pre-allocated per-message labels for colour-coded FIFO rendering. */
 	lv_obj_t *row_labels[MIDIMON_FIFO_CAPACITY];
@@ -73,6 +73,14 @@ struct midimon_ui_ctx {
 	enum midimon_msg_type row_types[MIDIMON_FIFO_CAPACITY];
 	/** @brief Flags indicating whether @ref row_types holds a valid colour state. */
 	bool row_colour_valid[MIDIMON_FIFO_CAPACITY];
+	/** @brief Fixed bottom footer panel showing RAW hex and 3rd-byte bar. */
+	lv_obj_t *footer_panel;
+	/** @brief Label showing the last non-clock RAW MIDI message in hexadecimal. */
+	lv_obj_t *raw_label;
+	/** @brief Progress bar (0..127) displaying the 3rd byte of 3-byte MIDI messages. */
+	lv_obj_t *val_bar;
+	/** @brief Numeric value readout (000..127 or "---") beside @ref val_bar. */
+	lv_obj_t *val_label;
 	/** @brief Callback invoked when the CLEAR button is clicked. */
 	midimon_ui_clear_cb_t clear_cb;
 	/** @brief Opaque user data passed to @ref clear_cb. */
@@ -87,6 +95,10 @@ struct midimon_ui_ctx {
 	struct midimon_clock_status last_clock_status;
 	/** @brief Uptime in milliseconds of the last rendered BPM numeric value. */
 	int64_t last_bpm_update_ms;
+	/** @brief True once the bottom RAW footer has been rendered at least once. */
+	bool raw_rendered;
+	/** @brief Last RAW revision rendered into @ref footer_panel. */
+	uint32_t last_raw_revision;
 	/** @brief Last FIFO revision rendered into @ref row_labels. */
 	uint32_t last_rendered_revision;
 };
@@ -119,6 +131,17 @@ void midimon_ui_update_clock(struct midimon_ui_ctx *ctx,
 			     const struct midimon_clock_status *status);
 
 /**
+ * @brief Update the bottom footer with the last non-clock RAW hex bytes and 3rd-byte bar.
+ *
+ * Skips LVGL work when @p raw->revision matches the last rendered revision.
+ *
+ * @param ctx Pointer to the initialised UI context.
+ * @param raw Pointer to the latest non-clock RAW MIDI message snapshot.
+ */
+void midimon_ui_update_raw(struct midimon_ui_ctx *ctx,
+			   const struct midimon_last_raw *raw);
+
+/**
  * @brief Determine whether the message viewport should be refreshed from the FIFO.
  *
  * @param ctx Pointer to the initialised UI context.
@@ -129,7 +152,7 @@ bool midimon_ui_needs_log_refresh(struct midimon_ui_ctx *ctx,
 				  uint32_t current_revision);
 
 /**
- * @brief Render the 32-message FIFO snapshot into the scrollable colour-coded viewport.
+ * @brief Render the 64-message FIFO snapshot into the scrollable colour-coded viewport.
  *
  * Automatically scrolls to the newest message at the bottom unless the viewport
  * is currently paused.

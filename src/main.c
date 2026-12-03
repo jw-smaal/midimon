@@ -50,6 +50,7 @@ static void on_ui_clear_requested(void *user_data)
 	}
 
 	midimon_fifo_clear(&ctx->fifo);
+	midimon_midi_clear_last_raw(&ctx->midi_ctx);
 }
 
 int main(void)
@@ -59,6 +60,7 @@ int main(void)
 	const struct device *midi_serial_dev;
 	const struct device *clock_meas_dev;
 	struct midimon_clock_status clock_status;
+	struct midimon_last_raw last_raw;
 	uint32_t current_rev;
 	uint32_t sleep_ms;
 	int ret;
@@ -102,6 +104,9 @@ int main(void)
 	while (true) {
 		midimon_midi_get_clock_status(&app_ctx.midi_ctx, &clock_status);
 		midimon_ui_update_clock(&app_ctx.ui_ctx, &clock_status);
+
+		midimon_midi_get_last_raw(&app_ctx.midi_ctx, &last_raw);
+		midimon_ui_update_raw(&app_ctx.ui_ctx, &last_raw);
 
 		current_rev = midimon_fifo_get_revision(&app_ctx.fifo);
 		if (midimon_ui_needs_log_refresh(&app_ctx.ui_ctx, current_rev)) {

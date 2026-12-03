@@ -7,7 +7,8 @@
  * @file midimon_ui.c
  * @author Jan-Willem Smaal <usenet@gispen.org>
  * @date 2026-12-03
- * @brief LVGL MIDI monitor screen implementation with colour-coded messages.
+ * @brief LVGL MIDI monitor screen implementation with colour-coded messages,
+ *        bottom RAW hex display, and 0..127 3rd-byte level bar.
  */
 
 #include <errno.h>
@@ -30,7 +31,7 @@ LOG_MODULE_REGISTER(midimon_ui, CONFIG_LOG_DEFAULT_LEVEL);
 /** @brief Primary monitor green and active RT clock colour (24-bit RGB). */
 #define MIDIMON_UI_COLOR_GREEN		0x00FF00U
 
-/** @brief Muted green colour for borders and scrollbar (24-bit RGB). */
+/** @brief Muted green colour for borders, scrollbar, and idle text (24-bit RGB). */
 #define MIDIMON_UI_COLOR_GREEN_DIM	0x008000U
 
 /** @brief Dark green fill for active/pressed buttons (24-bit RGB). */
@@ -55,11 +56,19 @@ LOG_MODULE_REGISTER(midimon_ui, CONFIG_LOG_DEFAULT_LEVEL);
 /** @brief Fixed top header bar height in pixels. */
 #define MIDIMON_UI_HEADER_HEIGHT_PX	44
 
-/** @brief Divider border thickness along the bottom edge of the header in pixels. */
-#define MIDIMON_UI_HEADER_BORDER_PX	1
+/** @brief Fixed bottom footer bar height in pixels. */
+#define MIDIMON_UI_FOOTER_HEIGHT_PX	44
+
+/** @brief Vertical Y origin of the bottom footer panel in pixels. */
+#define MIDIMON_UI_FOOTER_Y_PX		(MIDIMON_UI_SCREEN_HEIGHT - MIDIMON_UI_FOOTER_HEIGHT_PX)
+
+/** @brief Divider border thickness along header and footer edges in pixels. */
+#define MIDIMON_UI_BAR_BORDER_PX	1
 
 /** @brief Scrollable message viewport height in pixels. */
-#define MIDIMON_UI_LOG_HEIGHT_PX	(MIDIMON_UI_SCREEN_HEIGHT - MIDIMON_UI_HEADER_HEIGHT_PX)
+#define MIDIMON_UI_LOG_HEIGHT_PX	(MIDIMON_UI_SCREEN_HEIGHT - \
+					 MIDIMON_UI_HEADER_HEIGHT_PX - \
+					 MIDIMON_UI_FOOTER_HEIGHT_PX)
 
 /** @brief Horizontal padding inside the message viewport in pixels. */
 #define MIDIMON_UI_LOG_PAD_X_PX		8
@@ -103,13 +112,52 @@ LOG_MODULE_REGISTER(midimon_ui, CONFIG_LOG_DEFAULT_LEVEL);
 /** @brief Horizontal offset of the PAUSE button from the right edge in pixels. */
 #define MIDIMON_UI_PAUSE_BTN_X_OFS_PX	(-92)
 
+/** @brief Left margin of the footer RAW hex label in pixels. */
+#define MIDIMON_UI_RAW_LBL_X_OFS_PX	10
+
+/** @brief Fixed width of the footer RAW hex label in pixels. */
+#define MIDIMON_UI_RAW_LBL_WIDTH_PX	248
+
+/** @brief Width of the 0..127 3rd-byte progress bar in pixels. */
+#define MIDIMON_UI_VAL_BAR_WIDTH_PX	162
+
+/** @brief Height of the 0..127 3rd-byte progress bar in pixels. */
+#define MIDIMON_UI_VAL_BAR_HEIGHT_PX	16
+
+/** @brief Right offset of the 0..127 progress bar in pixels. */
+#define MIDIMON_UI_VAL_BAR_X_OFS_PX	(-50)
+
+/** @brief Corner radius of the progress bar track in pixels. */
+#define MIDIMON_UI_VAL_BAR_RADIUS_PX	3
+
+/** @brief Corner radius of the progress bar fill indicator in pixels. */
+#define MIDIMON_UI_VAL_IND_RADIUS_PX	2
+
+/** @brief Width of the numeric 3rd-byte readout beside the progress bar in pixels. */
+#define MIDIMON_UI_VAL_LBL_WIDTH_PX	36
+
+/** @brief Right margin of the numeric 3rd-byte readout in pixels. */
+#define MIDIMON_UI_VAL_LBL_X_OFS_PX	(-8)
+
+/** @brief Minimum value of the 3rd-byte MIDI progress bar. */
+#define MIDIMON_UI_MIDI_VAL_MIN		0
+
+/** @brief Maximum value of the 3rd-byte MIDI progress bar (7-bit data byte). */
+#define MIDIMON_UI_MIDI_VAL_MAX		127
+
 /** @brief Buffer length for the formatted BPM number (e.g. "120.00"). */
 #define MIDIMON_UI_BPM_STR_LEN		16U
 
 /** @brief Buffer length for the full header RT clock label text. */
 #define MIDIMON_UI_CLOCK_TEXT_LEN	40U
 
-/** @brief Placeholder text displayed when the 32-message FIFO is empty. */
+/** @brief Buffer length for the formatted footer RAW hex text. */
+#define MIDIMON_UI_RAW_TEXT_LEN		48U
+
+/** @brief Buffer length for the formatted numeric 3rd-byte readout. */
+#define MIDIMON_UI_VAL_TEXT_LEN		8U
+
+/** @brief Placeholder text displayed when the 64-message FIFO is empty. */
 #define MIDIMON_UI_EMPTY_MSG		"Waiting for MIDI messages on LPUART2 (31250 baud)..."
 
 static uint32_t colour_for_msg_type(enum midimon_msg_type type)
@@ -287,9 +335,59 @@ static void render_clock_locked(struct midimon_ui_ctx *ctx,
 	ctx->clock_rendered = true;
 }
 
+static void render_raw_locked(struct midimon_ui_ctx *ctx,
+			      const struct midimon_last_raw *raw)
+{
+	char raw_text[MIDIMON_UI_RAW_TEXT_LEN];
+	char val_text[MIDIMON_UI_VAL_TEXT_LEN];
+	uint32_t colour;
+
+	if (raw->valid) {
+		colour = colour_for_msg_type(raw->type);
+		(void)snprintf(raw_text, sizeof(raw_text), "RAW: %s", raw->raw_hex);
+		lv_obj_set_style_text_color(ctx->raw_label, lv_color_hex(colour), LV_PART_MAIN);
+		update_label_if_changed(ctx->raw_label, raw_text);
+
+		if (raw->has_third_byte) {
+			int32_t clamped = (int32_t)raw->third_byte;
+
+			if (clamped > MIDIMON_UI_MIDI_VAL_MAX) {
+				clamped = MIDIMON_UI_MIDI_VAL_MAX;
+			}
+			lv_obj_set_style_bg_color(ctx->val_bar, lv_color_hex(colour),
+						  LV_PART_INDICATOR);
+			lv_bar_set_value(ctx->val_bar, clamped, LV_ANIM_OFF);
+			(void)snprintf(val_text, sizeof(val_text), "%03d", (int)clamped);
+			lv_obj_set_style_text_color(ctx->val_label, lv_color_hex(colour),
+						    LV_PART_MAIN);
+			update_label_if_changed(ctx->val_label, val_text);
+		} else {
+			lv_bar_set_value(ctx->val_bar, MIDIMON_UI_MIDI_VAL_MIN, LV_ANIM_OFF);
+			lv_obj_set_style_text_color(ctx->val_label,
+						    lv_color_hex(MIDIMON_UI_COLOR_GREEN_DIM),
+						    LV_PART_MAIN);
+			update_label_if_changed(ctx->val_label, "---");
+		}
+	} else {
+		lv_obj_set_style_text_color(ctx->raw_label,
+					    lv_color_hex(MIDIMON_UI_COLOR_GREEN_DIM),
+					    LV_PART_MAIN);
+		update_label_if_changed(ctx->raw_label, "RAW: --");
+		lv_bar_set_value(ctx->val_bar, MIDIMON_UI_MIDI_VAL_MIN, LV_ANIM_OFF);
+		lv_obj_set_style_text_color(ctx->val_label,
+					    lv_color_hex(MIDIMON_UI_COLOR_GREEN_DIM),
+					    LV_PART_MAIN);
+		update_label_if_changed(ctx->val_label, "---");
+	}
+
+	ctx->last_raw_revision = raw->revision;
+	ctx->raw_rendered = true;
+}
+
 static void build_screen_locked(struct midimon_ui_ctx *ctx)
 {
 	struct midimon_clock_status initial_clock;
+	struct midimon_last_raw initial_raw;
 	size_t i;
 
 	ctx->screen = lv_screen_active();
@@ -307,7 +405,7 @@ static void build_screen_locked(struct midimon_ui_ctx *ctx)
 	lv_obj_set_style_bg_opa(ctx->header_panel, LV_OPA_COVER, LV_PART_MAIN);
 	lv_obj_set_style_border_color(ctx->header_panel, lv_color_hex(MIDIMON_UI_COLOR_GREEN_DIM),
 				      LV_PART_MAIN);
-	lv_obj_set_style_border_width(ctx->header_panel, MIDIMON_UI_HEADER_BORDER_PX, LV_PART_MAIN);
+	lv_obj_set_style_border_width(ctx->header_panel, MIDIMON_UI_BAR_BORDER_PX, LV_PART_MAIN);
 	lv_obj_set_style_border_side(ctx->header_panel, LV_BORDER_SIDE_BOTTOM, LV_PART_MAIN);
 	lv_obj_set_style_radius(ctx->header_panel, 0, LV_PART_MAIN);
 	lv_obj_set_style_pad_all(ctx->header_panel, 0, LV_PART_MAIN);
@@ -340,7 +438,7 @@ static void build_screen_locked(struct midimon_ui_ctx *ctx)
 			    MIDIMON_UI_CLEAR_BTN_WIDTH_PX, MIDIMON_UI_CLEAR_BTN_X_OFS_PX);
 	lv_obj_add_event_cb(ctx->clear_btn, clear_btn_event_cb, LV_EVENT_CLICKED, ctx);
 
-	/* Scrollable flex-column viewport for up to 32 colour-coded rows */
+	/* Scrollable flex-column viewport for up to 64 colour-coded rows */
 	ctx->log_cont = lv_obj_create(ctx->screen);
 	lv_obj_set_size(ctx->log_cont, MIDIMON_UI_SCREEN_WIDTH, MIDIMON_UI_LOG_HEIGHT_PX);
 	lv_obj_set_pos(ctx->log_cont, 0, MIDIMON_UI_HEADER_HEIGHT_PX);
@@ -380,8 +478,53 @@ static void build_screen_locked(struct midimon_ui_ctx *ctx)
 		ctx->row_colour_valid[i] = false;
 	}
 
+	/* Fixed bottom footer panel: last RAW hex + 3rd-byte (0..127) progress bar */
+	ctx->footer_panel = lv_obj_create(ctx->screen);
+	lv_obj_set_size(ctx->footer_panel, MIDIMON_UI_SCREEN_WIDTH, MIDIMON_UI_FOOTER_HEIGHT_PX);
+	lv_obj_set_pos(ctx->footer_panel, 0, MIDIMON_UI_FOOTER_Y_PX);
+	lv_obj_set_style_bg_color(ctx->footer_panel, lv_color_hex(MIDIMON_UI_COLOR_BG),
+				  LV_PART_MAIN);
+	lv_obj_set_style_bg_opa(ctx->footer_panel, LV_OPA_COVER, LV_PART_MAIN);
+	lv_obj_set_style_border_color(ctx->footer_panel, lv_color_hex(MIDIMON_UI_COLOR_GREEN_DIM),
+				      LV_PART_MAIN);
+	lv_obj_set_style_border_width(ctx->footer_panel, MIDIMON_UI_BAR_BORDER_PX, LV_PART_MAIN);
+	lv_obj_set_style_border_side(ctx->footer_panel, LV_BORDER_SIDE_TOP, LV_PART_MAIN);
+	lv_obj_set_style_radius(ctx->footer_panel, 0, LV_PART_MAIN);
+	lv_obj_set_style_pad_all(ctx->footer_panel, 0, LV_PART_MAIN);
+	lv_obj_set_scrollable(ctx->footer_panel, false);
+
+	ctx->raw_label = lv_label_create(ctx->footer_panel);
+	lv_obj_set_width(ctx->raw_label, MIDIMON_UI_RAW_LBL_WIDTH_PX);
+	lv_obj_set_style_text_font(ctx->raw_label, &lv_font_montserrat_16, LV_PART_MAIN);
+	lv_label_set_long_mode(ctx->raw_label, LV_LABEL_LONG_MODE_DOTS);
+	lv_obj_align(ctx->raw_label, LV_ALIGN_LEFT_MID, MIDIMON_UI_RAW_LBL_X_OFS_PX, 0);
+
+	ctx->val_bar = lv_bar_create(ctx->footer_panel);
+	lv_bar_set_range(ctx->val_bar, MIDIMON_UI_MIDI_VAL_MIN, MIDIMON_UI_MIDI_VAL_MAX);
+	lv_obj_set_size(ctx->val_bar, MIDIMON_UI_VAL_BAR_WIDTH_PX, MIDIMON_UI_VAL_BAR_HEIGHT_PX);
+	lv_obj_set_style_bg_color(ctx->val_bar, lv_color_hex(MIDIMON_UI_COLOR_BG), LV_PART_MAIN);
+	lv_obj_set_style_bg_opa(ctx->val_bar, LV_OPA_COVER, LV_PART_MAIN);
+	lv_obj_set_style_border_color(ctx->val_bar, lv_color_hex(MIDIMON_UI_COLOR_GREEN_DIM),
+				      LV_PART_MAIN);
+	lv_obj_set_style_border_width(ctx->val_bar, MIDIMON_UI_BAR_BORDER_PX, LV_PART_MAIN);
+	lv_obj_set_style_radius(ctx->val_bar, MIDIMON_UI_VAL_BAR_RADIUS_PX, LV_PART_MAIN);
+	lv_obj_set_style_bg_color(ctx->val_bar, lv_color_hex(MIDIMON_UI_COLOR_GREEN),
+				  LV_PART_INDICATOR);
+	lv_obj_set_style_bg_opa(ctx->val_bar, LV_OPA_COVER, LV_PART_INDICATOR);
+	lv_obj_set_style_radius(ctx->val_bar, MIDIMON_UI_VAL_IND_RADIUS_PX, LV_PART_INDICATOR);
+	lv_obj_align(ctx->val_bar, LV_ALIGN_RIGHT_MID, MIDIMON_UI_VAL_BAR_X_OFS_PX, 0);
+
+	ctx->val_label = lv_label_create(ctx->footer_panel);
+	lv_obj_set_width(ctx->val_label, MIDIMON_UI_VAL_LBL_WIDTH_PX);
+	lv_obj_set_style_text_font(ctx->val_label, &lv_font_montserrat_14, LV_PART_MAIN);
+	lv_obj_set_style_text_align(ctx->val_label, LV_TEXT_ALIGN_RIGHT, LV_PART_MAIN);
+	lv_obj_align(ctx->val_label, LV_ALIGN_RIGHT_MID, MIDIMON_UI_VAL_LBL_X_OFS_PX, 0);
+
 	memset(&initial_clock, 0, sizeof(initial_clock));
 	render_clock_locked(ctx, &initial_clock, k_uptime_get());
+
+	memset(&initial_raw, 0, sizeof(initial_raw));
+	render_raw_locked(ctx, &initial_raw);
 }
 
 int midimon_ui_init(struct midimon_ui_ctx *ctx,
@@ -444,6 +587,20 @@ void midimon_ui_update_clock(struct midimon_ui_ctx *ctx,
 
 	if (state_transition || (bpm_changed && refresh_due)) {
 		render_clock_locked(ctx, status, now_ms);
+	}
+	lvgl_unlock();
+}
+
+void midimon_ui_update_raw(struct midimon_ui_ctx *ctx,
+			   const struct midimon_last_raw *raw)
+{
+	if ((ctx == NULL) || (raw == NULL)) {
+		return;
+	}
+
+	lvgl_lock();
+	if ((!ctx->raw_rendered) || (ctx->last_raw_revision != raw->revision)) {
+		render_raw_locked(ctx, raw);
 	}
 	lvgl_unlock();
 }

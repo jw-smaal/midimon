@@ -7,7 +7,7 @@
  * @file midimon_fifo.h
  * @author Jan-Willem Smaal <usenet@gispen.org>
  * @date 2026-12-03
- * @brief Thread-safe fixed-capacity 32-message FIFO for the MIDI monitor.
+ * @brief Thread-safe fixed-capacity 64-message FIFO for the MIDI monitor.
  */
 
 #ifndef MIDIMON_FIFO_H_
@@ -18,7 +18,7 @@
 #include <zephyr/kernel.h>
 
 /** @brief Maximum number of MIDI messages retained in the FIFO history. */
-#define MIDIMON_FIFO_CAPACITY		32U
+#define MIDIMON_FIFO_CAPACITY		64U
 
 /** @brief Maximum length in bytes of a single formatted message line, including NUL. */
 #define MIDIMON_FIFO_LINE_MAX_LEN	56U

@@ -27,11 +27,20 @@ LOG_MODULE_REGISTER(midimon_midi, CONFIG_LOG_DEFAULT_LEVEL);
 /** @brief Buffer length for thread-safe note name with octave (e.g. "C#4"). */
 #define MIDIMON_NOTE_NAME_BUF_LEN	8U
 
+/** @brief Mask extracting the 4-bit MIDI channel number (0..15). */
+#define MIDIMON_CHANNEL_MASK		0x0FU
+
 /** @brief Offset converting zero-based MIDI channel (0..15) to 1-based display (1..16). */
 #define MIDIMON_CHANNEL_DISPLAY_OFFSET	1U
 
 /** @brief Bit shift for the 7-bit MSB in 14-bit MIDI values such as pitch wheel. */
 #define MIDIMON_SEVEN_BIT_SHIFT		7U
+
+/** @brief Byte length of a 3-byte MIDI 1.0 message (status + 2 data bytes). */
+#define MIDIMON_THREE_BYTE_MSG_LEN	3U
+
+/** @brief Index of the 3rd byte (second data byte, 0..127) in a 3-byte MIDI message. */
+#define MIDIMON_THIRD_BYTE_IDX		2U
 
 /** @brief Number of pulses required after clock resume to flush block-average history. */
 #define MIDIMON_RT_CLOCK_WARMUP_PULSES	((uint32_t)CONFIG_MIDI1_CLOCK_MEAS_BLOCKAVG_SIZE + 1U)
@@ -66,6 +75,98 @@ static const char *channel_mode_name(uint8_t controller)
 	}
 }
 
+static void record_raw_bytes(enum midimon_msg_type type,
+			     const uint8_t *bytes,
+			     size_t len)
+{
+	struct midimon_midi_ctx *ctx = midi_cb_ctx;
+	char hex_buf[MIDIMON_RAW_HEX_MAX_LEN];
+	size_t offset = 0U;
+	size_t i;
+	int written;
+
+	if ((ctx == NULL) || (bytes == NULL) || (len == 0U)) {
+		return;
+	}
+
+	hex_buf[0] = '\0';
+	for (i = 0U; (i < len) && (offset < sizeof(hex_buf)); i++) {
+		if (i > 0U) {
+			written = snprintf(&hex_buf[offset], sizeof(hex_buf) - offset,
+					   " %02X", (unsigned int)bytes[i]);
+		} else {
+			written = snprintf(&hex_buf[offset], sizeof(hex_buf) - offset,
+					   "%02X", (unsigned int)bytes[i]);
+		}
+		if (written < 0) {
+			break;
+		}
+		offset += (size_t)written;
+	}
+
+	k_mutex_lock(&ctx->raw_lock, K_FOREVER);
+	ctx->last_raw.valid = true;
+	ctx->last_raw.type = type;
+	if (len == MIDIMON_THREE_BYTE_MSG_LEN) {
+		ctx->last_raw.has_third_byte = true;
+		ctx->last_raw.third_byte = (uint8_t)(bytes[MIDIMON_THIRD_BYTE_IDX] & MIDI_DATA);
+	} else {
+		ctx->last_raw.has_third_byte = false;
+		ctx->last_raw.third_byte = 0U;
+	}
+	(void)snprintf(ctx->last_raw.raw_hex, sizeof(ctx->last_raw.raw_hex), "%s", hex_buf);
+	ctx->last_raw.revision++;
+	k_mutex_unlock(&ctx->raw_lock);
+}
+
+static void record_raw_sysex(struct midimon_midi_ctx *ctx)
+{
+	char hex_buf[MIDIMON_RAW_HEX_MAX_LEN];
+	size_t offset = 0U;
+	size_t i;
+	int written;
+
+	if (ctx == NULL) {
+		return;
+	}
+
+	written = snprintf(hex_buf, sizeof(hex_buf), "%02X",
+			   (unsigned int)SYSTEM_EXCLUSIVE_START);
+	if (written > 0) {
+		offset = (size_t)written;
+	}
+
+	for (i = 0U; (i < ctx->sysex_preview_len) && (offset < sizeof(hex_buf)); i++) {
+		written = snprintf(&hex_buf[offset], sizeof(hex_buf) - offset, " %02X",
+				   (unsigned int)ctx->sysex_preview[i]);
+		if (written < 0) {
+			break;
+		}
+		offset += (size_t)written;
+	}
+
+	if ((ctx->sysex_total_bytes > ctx->sysex_preview_len) && (offset < sizeof(hex_buf))) {
+		written = snprintf(&hex_buf[offset], sizeof(hex_buf) - offset, " ..");
+		if (written > 0) {
+			offset += (size_t)written;
+		}
+	}
+
+	if (offset < sizeof(hex_buf)) {
+		(void)snprintf(&hex_buf[offset], sizeof(hex_buf) - offset, " %02X",
+			       (unsigned int)SYSTEM_EXCLUSIVE_END);
+	}
+
+	k_mutex_lock(&ctx->raw_lock, K_FOREVER);
+	ctx->last_raw.valid = true;
+	ctx->last_raw.type = MIDIMON_MSG_SYSEX;
+	ctx->last_raw.has_third_byte = false;
+	ctx->last_raw.third_byte = 0U;
+	(void)snprintf(ctx->last_raw.raw_hex, sizeof(ctx->last_raw.raw_hex), "%s", hex_buf);
+	ctx->last_raw.revision++;
+	k_mutex_unlock(&ctx->raw_lock);
+}
+
 static void push_formatted_line(enum midimon_msg_type type, const char *line)
 {
 	struct midimon_midi_ctx *ctx = midi_cb_ctx;
@@ -81,6 +182,12 @@ static void on_note_on(uint8_t channel, uint8_t note, uint8_t velocity)
 {
 	char note_buf[MIDIMON_NOTE_NAME_BUF_LEN];
 	char line[MIDIMON_FIFO_LINE_MAX_LEN];
+	uint8_t raw[MIDIMON_THREE_BYTE_MSG_LEN];
+
+	raw[0] = (uint8_t)(C_NOTE_ON | (channel & MIDIMON_CHANNEL_MASK));
+	raw[1] = (uint8_t)(note & MIDI_DATA);
+	raw[2] = (uint8_t)(velocity & MIDI_DATA);
+	record_raw_bytes(MIDIMON_MSG_NOTE_ON, raw, sizeof(raw));
 
 	harm_note_to_text_w_oct(note, false, note_buf, sizeof(note_buf));
 	(void)snprintf(line, sizeof(line), "CH%02u NOTE ON   %-4s (%03u) V%03u",
@@ -93,6 +200,12 @@ static void on_note_off(uint8_t channel, uint8_t note, uint8_t velocity)
 {
 	char note_buf[MIDIMON_NOTE_NAME_BUF_LEN];
 	char line[MIDIMON_FIFO_LINE_MAX_LEN];
+	uint8_t raw[MIDIMON_THREE_BYTE_MSG_LEN];
+
+	raw[0] = (uint8_t)(C_NOTE_OFF | (channel & MIDIMON_CHANNEL_MASK));
+	raw[1] = (uint8_t)(note & MIDI_DATA);
+	raw[2] = (uint8_t)(velocity & MIDI_DATA);
+	record_raw_bytes(MIDIMON_MSG_NOTE_OFF, raw, sizeof(raw));
 
 	harm_note_to_text_w_oct(note, false, note_buf, sizeof(note_buf));
 	(void)snprintf(line, sizeof(line), "CH%02u NOTE OFF  %-4s (%03u) V%03u",
@@ -105,14 +218,21 @@ static void on_control_change(uint8_t channel, uint8_t controller, uint8_t value
 {
 	const char *mode_name;
 	char line[MIDIMON_FIFO_LINE_MAX_LEN];
+	uint8_t raw[MIDIMON_THREE_BYTE_MSG_LEN];
+
+	raw[0] = (uint8_t)(C_CONTROL_CHANGE | (channel & MIDIMON_CHANNEL_MASK));
+	raw[1] = (uint8_t)(controller & MIDI_DATA);
+	raw[2] = (uint8_t)(value & MIDI_DATA);
 
 	mode_name = channel_mode_name(controller);
 	if (mode_name != NULL) {
+		record_raw_bytes(MIDIMON_MSG_CHANNEL_MODE, raw, sizeof(raw));
 		(void)snprintf(line, sizeof(line), "CH%02u MODE %-12s V%03u",
 			       (unsigned int)(channel + MIDIMON_CHANNEL_DISPLAY_OFFSET),
 			       mode_name, (unsigned int)value);
 		push_formatted_line(MIDIMON_MSG_CHANNEL_MODE, line);
 	} else {
+		record_raw_bytes(MIDIMON_MSG_CONTROL_CHANGE, raw, sizeof(raw));
 		(void)snprintf(line, sizeof(line), "CH%02u CC        #%03u       V%03u",
 			       (unsigned int)(channel + MIDIMON_CHANNEL_DISPLAY_OFFSET),
 			       (unsigned int)controller, (unsigned int)value);
@@ -123,6 +243,11 @@ static void on_control_change(uint8_t channel, uint8_t controller, uint8_t value
 static void on_program_change(uint8_t channel, uint8_t number)
 {
 	char line[MIDIMON_FIFO_LINE_MAX_LEN];
+	uint8_t raw[2];
+
+	raw[0] = (uint8_t)(C_PROGRAM_CHANGE | (channel & MIDIMON_CHANNEL_MASK));
+	raw[1] = (uint8_t)(number & MIDI_DATA);
+	record_raw_bytes(MIDIMON_MSG_PROGRAM_CHANGE, raw, sizeof(raw));
 
 	(void)snprintf(line, sizeof(line), "CH%02u PRG CHG   #%03u",
 		       (unsigned int)(channel + MIDIMON_CHANNEL_DISPLAY_OFFSET),
@@ -135,6 +260,12 @@ static void on_pitchwheel(uint8_t channel, uint8_t lsb, uint8_t msb)
 	uint16_t raw_val;
 	int32_t delta;
 	char line[MIDIMON_FIFO_LINE_MAX_LEN];
+	uint8_t raw[MIDIMON_THREE_BYTE_MSG_LEN];
+
+	raw[0] = (uint8_t)(C_PITCH_WHEEL | (channel & MIDIMON_CHANNEL_MASK));
+	raw[1] = (uint8_t)(lsb & MIDI_DATA);
+	raw[2] = (uint8_t)(msb & MIDI_DATA);
+	record_raw_bytes(MIDIMON_MSG_PITCH_WHEEL, raw, sizeof(raw));
 
 	raw_val = (uint16_t)(((uint16_t)(msb & MIDI_DATA) << MIDIMON_SEVEN_BIT_SHIFT) |
 			     (uint16_t)(lsb & MIDI_DATA));
@@ -148,6 +279,11 @@ static void on_pitchwheel(uint8_t channel, uint8_t lsb, uint8_t msb)
 static void on_channel_aftertouch(uint8_t channel, uint8_t pressure)
 {
 	char line[MIDIMON_FIFO_LINE_MAX_LEN];
+	uint8_t raw[2];
+
+	raw[0] = (uint8_t)(C_CHANNEL_AFTERTOUCH | (channel & MIDIMON_CHANNEL_MASK));
+	raw[1] = (uint8_t)(pressure & MIDI_DATA);
+	record_raw_bytes(MIDIMON_MSG_AFTERTOUCH, raw, sizeof(raw));
 
 	(void)snprintf(line, sizeof(line), "CH%02u CH AT     P%03u",
 		       (unsigned int)(channel + MIDIMON_CHANNEL_DISPLAY_OFFSET),
@@ -159,6 +295,12 @@ static void on_poly_aftertouch(uint8_t channel, uint8_t note, uint8_t pressure)
 {
 	char note_buf[MIDIMON_NOTE_NAME_BUF_LEN];
 	char line[MIDIMON_FIFO_LINE_MAX_LEN];
+	uint8_t raw[MIDIMON_THREE_BYTE_MSG_LEN];
+
+	raw[0] = (uint8_t)(C_POLYPHONIC_AFTERTOUCH | (channel & MIDIMON_CHANNEL_MASK));
+	raw[1] = (uint8_t)(note & MIDI_DATA);
+	raw[2] = (uint8_t)(pressure & MIDI_DATA);
+	record_raw_bytes(MIDIMON_MSG_AFTERTOUCH, raw, sizeof(raw));
 
 	harm_note_to_text_w_oct(note, false, note_buf, sizeof(note_buf));
 	(void)snprintf(line, sizeof(line), "CH%02u POLY AT   %-4s (%03u) P%03u",
@@ -223,21 +365,27 @@ static void on_realtime(uint8_t msg)
 
 	switch (msg) {
 	case RT_START:
+		record_raw_bytes(MIDIMON_MSG_REALTIME, &msg, sizeof(msg));
 		push_formatted_line(MIDIMON_MSG_REALTIME, "RT   START");
 		break;
 	case RT_CONTINUE:
+		record_raw_bytes(MIDIMON_MSG_REALTIME, &msg, sizeof(msg));
 		push_formatted_line(MIDIMON_MSG_REALTIME, "RT   CONTINUE");
 		break;
 	case RT_STOP:
+		record_raw_bytes(MIDIMON_MSG_REALTIME, &msg, sizeof(msg));
 		push_formatted_line(MIDIMON_MSG_REALTIME, "RT   STOP");
 		break;
 	case RT_ACTIVE_SENSING:
+		record_raw_bytes(MIDIMON_MSG_ACTIVE_SENSING, &msg, sizeof(msg));
 		push_formatted_line(MIDIMON_MSG_ACTIVE_SENSING, "RT   ACTIVE SENSE");
 		break;
 	case RT_RESET:
+		record_raw_bytes(MIDIMON_MSG_REALTIME, &msg, sizeof(msg));
 		push_formatted_line(MIDIMON_MSG_REALTIME, "RT   RESET");
 		break;
 	default:
+		record_raw_bytes(MIDIMON_MSG_REALTIME, &msg, sizeof(msg));
 		(void)snprintf(line, sizeof(line), "RT   0x%02X", (unsigned int)msg);
 		push_formatted_line(MIDIMON_MSG_REALTIME, line);
 		break;
@@ -247,6 +395,11 @@ static void on_realtime(uint8_t msg)
 static void on_mtc_quarter_frame(uint8_t data)
 {
 	char line[MIDIMON_FIFO_LINE_MAX_LEN];
+	uint8_t raw[2];
+
+	raw[0] = (uint8_t)SYSTEM_MTC_QUARTER_FRAME;
+	raw[1] = (uint8_t)(data & MIDI_DATA);
+	record_raw_bytes(MIDIMON_MSG_SYSTEM_COMMON, raw, sizeof(raw));
 
 	(void)snprintf(line, sizeof(line), "SYS  MTC QF    0x%02X", (unsigned int)data);
 	push_formatted_line(MIDIMON_MSG_SYSTEM_COMMON, line);
@@ -255,6 +408,12 @@ static void on_mtc_quarter_frame(uint8_t data)
 static void on_song_position(uint16_t pos)
 {
 	char line[MIDIMON_FIFO_LINE_MAX_LEN];
+	uint8_t raw[MIDIMON_THREE_BYTE_MSG_LEN];
+
+	raw[0] = (uint8_t)SYSTEM_SONG_POSITION;
+	raw[1] = (uint8_t)(pos & MIDI_DATA);
+	raw[2] = (uint8_t)((pos >> MIDIMON_SEVEN_BIT_SHIFT) & MIDI_DATA);
+	record_raw_bytes(MIDIMON_MSG_SYSTEM_COMMON, raw, sizeof(raw));
 
 	(void)snprintf(line, sizeof(line), "SYS  SONG POS  %05u", (unsigned int)pos);
 	push_formatted_line(MIDIMON_MSG_SYSTEM_COMMON, line);
@@ -263,6 +422,11 @@ static void on_song_position(uint16_t pos)
 static void on_song_select(uint8_t song)
 {
 	char line[MIDIMON_FIFO_LINE_MAX_LEN];
+	uint8_t raw[2];
+
+	raw[0] = (uint8_t)SYSTEM_SONG_SELECT;
+	raw[1] = (uint8_t)(song & MIDI_DATA);
+	record_raw_bytes(MIDIMON_MSG_SYSTEM_COMMON, raw, sizeof(raw));
 
 	(void)snprintf(line, sizeof(line), "SYS  SONG SEL  #%03u", (unsigned int)song);
 	push_formatted_line(MIDIMON_MSG_SYSTEM_COMMON, line);
@@ -270,6 +434,9 @@ static void on_song_select(uint8_t song)
 
 static void on_tune_request(void)
 {
+	uint8_t raw = (uint8_t)SYSTEM_TUNE_REQUEST;
+
+	record_raw_bytes(MIDIMON_MSG_SYSTEM_COMMON, &raw, sizeof(raw));
 	push_formatted_line(MIDIMON_MSG_SYSTEM_COMMON, "SYS  TUNE REQ");
 }
 
@@ -318,6 +485,8 @@ static void on_sysex_stop(void)
 	if (ctx == NULL) {
 		return;
 	}
+
+	record_raw_sysex(ctx);
 
 	written = snprintf(line, sizeof(line), "SYS  SYSEX (%uB):",
 			   (unsigned int)ctx->sysex_total_bytes);
@@ -392,6 +561,7 @@ int midimon_midi_init(struct midimon_midi_ctx *ctx,
 
 	memset(ctx, 0, sizeof(*ctx));
 	k_mutex_init(&ctx->clock_lock);
+	k_mutex_init(&ctx->raw_lock);
 	ctx->serial_dev = serial_dev;
 	ctx->clock_meas_dev = clock_meas_dev;
 	ctx->clock_meas_api = (const struct midi1_clock_meas_cntr_api *)clock_meas_dev->api;
@@ -482,4 +652,31 @@ void midimon_midi_get_clock_status(struct midimon_midi_ctx *ctx,
 	}
 
 	k_mutex_unlock(&ctx->clock_lock);
+}
+
+void midimon_midi_get_last_raw(struct midimon_midi_ctx *ctx,
+			       struct midimon_last_raw *out_raw)
+{
+	if ((ctx == NULL) || (out_raw == NULL)) {
+		return;
+	}
+
+	k_mutex_lock(&ctx->raw_lock, K_FOREVER);
+	memcpy(out_raw, &ctx->last_raw, sizeof(*out_raw));
+	k_mutex_unlock(&ctx->raw_lock);
+}
+
+void midimon_midi_clear_last_raw(struct midimon_midi_ctx *ctx)
+{
+	if (ctx == NULL) {
+		return;
+	}
+
+	k_mutex_lock(&ctx->raw_lock, K_FOREVER);
+	ctx->last_raw.valid = false;
+	ctx->last_raw.has_third_byte = false;
+	ctx->last_raw.third_byte = 0U;
+	ctx->last_raw.raw_hex[0] = '\0';
+	ctx->last_raw.revision++;
+	k_mutex_unlock(&ctx->raw_lock);
 }

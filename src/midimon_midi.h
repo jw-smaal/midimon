@@ -34,6 +34,9 @@
 /** @brief Maximum number of SysEx payload bytes rendered in a single summary line. */
 #define MIDIMON_SYSEX_PREVIEW_BYTES	6U
 
+/** @brief Maximum length in bytes of the formatted RAW hex string, including NUL. */
+#define MIDIMON_RAW_HEX_MAX_LEN		36U
+
 /**
  * @brief Snapshot of the incoming MIDI Real-Time Clock (0xF8) status and BPM.
  */
@@ -47,6 +50,24 @@ struct midimon_clock_status {
 };
 
 /**
+ * @brief Snapshot of the most recent non-clock RAW MIDI message and 3rd-byte value.
+ */
+struct midimon_last_raw {
+	/** @brief True once a non-clock MIDI message has been received since boot or clear. */
+	bool valid;
+	/** @brief Message category determining the display colour. */
+	enum midimon_msg_type type;
+	/** @brief True only when the message is a 3-byte MIDI message with a 3rd byte. */
+	bool has_third_byte;
+	/** @brief Value of the 3rd MIDI byte (0..127) when @ref has_third_byte is true. */
+	uint8_t third_byte;
+	/** @brief Space-separated uppercase hexadecimal bytes of the last raw message. */
+	char raw_hex[MIDIMON_RAW_HEX_MAX_LEN];
+	/** @brief Monotonic revision counter incremented on every raw update or clear. */
+	uint32_t revision;
+};
+
+/**
  * @brief Encapsulated context for the MIDI monitor receiver and clock monitor.
  */
 struct midimon_midi_ctx {
@@ -56,7 +77,7 @@ struct midimon_midi_ctx {
 	const struct device *clock_meas_dev;
 	/** @brief Driver API table for @ref clock_meas_dev. */
 	const struct midi1_clock_meas_cntr_api *clock_meas_api;
-	/** @brief Destination 32-message FIFO receiving decoded non-clock messages. */
+	/** @brief Destination 64-message FIFO receiving decoded non-clock messages. */
 	struct midimon_fifo *fifo;
 	/** @brief Mutex protecting RT clock presence and BPM fields. */
 	struct k_mutex clock_lock;
@@ -70,6 +91,10 @@ struct midimon_midi_ctx {
 	bool bpm_valid;
 	/** @brief Latest scaled BPM value (BPM * 100) clamped to uint16_t range. */
 	uint16_t sbpm;
+	/** @brief Mutex protecting @ref last_raw. */
+	struct k_mutex raw_lock;
+	/** @brief Most recent non-clock RAW MIDI message and 3rd-byte value. */
+	struct midimon_last_raw last_raw;
 	/** @brief True while accumulating payload bytes of an active SysEx message. */
 	bool sysex_active;
 	/** @brief Leading payload bytes captured for SysEx line preview. */
@@ -88,9 +113,10 @@ struct midimon_midi_ctx {
  * @param ctx Pointer to the MIDI monitor context to initialise.
  * @param serial_dev Ready midi1_serial device instance.
  * @param clock_meas_dev Ready midi1_clock_meas_cntr device instance.
- * @param fifo Pointer to the initialised 32-message FIFO.
+ * @param fifo Pointer to the initialised 64-message FIFO.
  * @return 0 on success, -EINVAL on NULL arguments, -ENODEV if a device is not
- *         ready, or a negative errno from callback registration.
+ *         ready, -ENOTSUP if the measurement API is missing, or a negative
+ *         errno from callback registration.
  */
 int midimon_midi_init(struct midimon_midi_ctx *ctx,
 		      const struct device *serial_dev,
@@ -120,5 +146,21 @@ int midimon_midi_start(struct midimon_midi_ctx *ctx,
  */
 void midimon_midi_get_clock_status(struct midimon_midi_ctx *ctx,
 				   struct midimon_clock_status *status);
+
+/**
+ * @brief Read the most recent non-clock RAW MIDI message snapshot.
+ *
+ * @param ctx Pointer to the initialised MIDI monitor context.
+ * @param out_raw Destination structure receiving the latest raw message snapshot.
+ */
+void midimon_midi_get_last_raw(struct midimon_midi_ctx *ctx,
+			       struct midimon_last_raw *out_raw);
+
+/**
+ * @brief Clear the stored last RAW MIDI message state (e.g. on UI Clear).
+ *
+ * @param ctx Pointer to the initialised MIDI monitor context.
+ */
+void midimon_midi_clear_last_raw(struct midimon_midi_ctx *ctx);
 
 #endif /* MIDIMON_MIDI_H_ */
