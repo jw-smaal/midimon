@@ -15,6 +15,21 @@ helpers (``zephyr/midi1/note.h``) to receive and decode MIDI 1.0 messages on
 ``LPUART2`` at 31250 baud and measure incoming Real-Time Clock (``0xF8``) tempo
 in BPM using ``PIT0`` channel 1.
 
+Photographs
+-----------
+
+Display Close-Up
+~~~~~~~~~~~~~~~~
+
+.. image:: docs/images/display_closeup.jpg
+   :alt: Close-up of the LCD-PAR-S035 display running the MIDI 1.0 monitor
+
+Hardware Setup
+~~~~~~~~~~~~~~
+
+.. image:: docs/images/hardware_setup.jpg
+   :alt: FRDM-MCXE31B connected to the custom 3.3 V opto-isolated DIN-5 MIDI PCB and LCD-PAR-S035 display
+
 Dependencies
 ------------
 
