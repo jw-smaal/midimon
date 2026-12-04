@@ -25,8 +25,8 @@
 /** @brief Stack size in bytes for the dedicated MIDI 1.0 RX parser thread. */
 #define MIDIMON_MIDI_THREAD_STACK_SIZE	2048U
 
-/** @brief Preemptive priority of the MIDI 1.0 RX parser thread. */
-#define MIDIMON_MIDI_THREAD_PRIORITY	K_PRIO_PREEMPT(4)
+/** @brief Preemptive priority of the MIDI 1.0 RX parser thread (higher than main/LVGL). */
+#define MIDIMON_MIDI_THREAD_PRIORITY	K_PRIO_PREEMPT(0)
 
 /** @brief Timeout in milliseconds without 0xF8 pulses before RT clock is marked absent. */
 #define MIDIMON_RT_CLOCK_TIMEOUT_MS	500U

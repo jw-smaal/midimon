@@ -145,8 +145,14 @@ LOG_MODULE_REGISTER(midimon_ui, CONFIG_LOG_DEFAULT_LEVEL);
 /** @brief Maximum value of the 3rd-byte MIDI progress bar (7-bit data byte). */
 #define MIDIMON_UI_MIDI_VAL_MAX		127
 
-/** @brief Buffer length for the formatted BPM number (e.g. "120.00"). */
-#define MIDIMON_UI_BPM_STR_LEN		16U
+/** @brief Number of tenths per whole BPM unit. */
+#define MIDIMON_UI_BPM_TENTHS_PER_UNIT	10U
+
+/** @brief Divisor converting scaled BPM (x100) to tenths of a BPM (x10). */
+#define MIDIMON_UI_BPM_TENTH_DIV	(BPM_SCALE / MIDIMON_UI_BPM_TENTHS_PER_UNIT)
+
+/** @brief Half-up rounding offset when converting scaled BPM (x100) to tenths. */
+#define MIDIMON_UI_BPM_TENTH_ROUND	(MIDIMON_UI_BPM_TENTH_DIV / 2U)
 
 /** @brief Buffer length for the full header RT clock label text. */
 #define MIDIMON_UI_CLOCK_TEXT_LEN	40U
@@ -302,20 +308,29 @@ static void clear_btn_event_cb(lv_event_t *e)
 	LOG_INF("MIDI monitor FIFO cleared");
 }
 
+static uint32_t sbpm_to_tenths(uint16_t sbpm)
+{
+	return ((uint32_t)sbpm + MIDIMON_UI_BPM_TENTH_ROUND) / MIDIMON_UI_BPM_TENTH_DIV;
+}
+
 static void render_clock_locked(struct midimon_ui_ctx *ctx,
 				const struct midimon_clock_status *status,
 				int64_t now_ms)
 {
-	char bpm_str[MIDIMON_UI_BPM_STR_LEN];
 	char header_text[MIDIMON_UI_CLOCK_TEXT_LEN];
 	uint32_t colour;
 
 	if (status->present) {
 		colour = MIDIMON_UI_COLOR_GREEN;
 		if (status->bpm_valid) {
-			(void)sbpm_to_str(status->sbpm, bpm_str, sizeof(bpm_str));
+			uint32_t bpm_tenths = sbpm_to_tenths(status->sbpm);
+			uint32_t bpm_whole = bpm_tenths / MIDIMON_UI_BPM_TENTHS_PER_UNIT;
+			uint32_t bpm_frac = bpm_tenths % MIDIMON_UI_BPM_TENTHS_PER_UNIT;
+
 			(void)snprintf(header_text, sizeof(header_text),
-				       "RT CLOCK RX  %s BPM", bpm_str);
+				       "RT CLOCK RX  %03u.%01u BPM",
+				       (unsigned int)bpm_whole,
+				       (unsigned int)bpm_frac);
 		} else {
 			(void)snprintf(header_text, sizeof(header_text),
 				       "RT CLOCK RX  SYNCING...");
@@ -582,7 +597,8 @@ void midimon_ui_update_clock(struct midimon_ui_ctx *ctx,
 			   (ctx->last_clock_status.present != status->present) ||
 			   (ctx->last_clock_status.bpm_valid != status->bpm_valid);
 	bpm_changed = status->present && status->bpm_valid &&
-		      (ctx->last_clock_status.sbpm != status->sbpm);
+		      (sbpm_to_tenths(ctx->last_clock_status.sbpm) !=
+		       sbpm_to_tenths(status->sbpm));
 	refresh_due = (now_ms - ctx->last_bpm_update_ms) >= (int64_t)MIDIMON_UI_BPM_REFRESH_MS;
 
 	if (state_transition || (bpm_changed && refresh_due)) {
