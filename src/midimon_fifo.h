@@ -16,6 +16,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <zephyr/kernel.h>
+#include <zephyr/sys/ring_buffer.h>
 
 /** @brief Maximum number of MIDI messages retained in the FIFO history. */
 #define MIDIMON_FIFO_CAPACITY		64U
@@ -50,21 +51,22 @@ struct midimon_fifo_entry {
 	char text[MIDIMON_FIFO_LINE_MAX_LEN];
 };
 
+/** @brief Backing byte storage size for MIDIMON_FIFO_CAPACITY entries. */
+#define MIDIMON_FIFO_STORAGE_BYTES	(MIDIMON_FIFO_CAPACITY * sizeof(struct midimon_fifo_entry))
+
 /**
  * @brief Encapsulated bounded FIFO holding at most MIDIMON_FIFO_CAPACITY entries.
  *
- * When full, pushing a new entry overwrites the oldest entry so history never
- * exceeds MIDIMON_FIFO_CAPACITY messages.
+ * Backed by Zephyr's ring_buf API. When full, pushing a new entry discards the
+ * oldest entry so history never exceeds MIDIMON_FIFO_CAPACITY messages.
  */
 struct midimon_fifo {
 	/** @brief Mutex protecting concurrent access between MIDI RX and UI threads. */
 	struct k_mutex lock;
-	/** @brief Fixed circular storage array for message lines. */
-	struct midimon_fifo_entry entries[MIDIMON_FIFO_CAPACITY];
-	/** @brief Index of the oldest valid entry in @ref entries. */
-	size_t head;
-	/** @brief Number of valid entries currently stored (0..MIDIMON_FIFO_CAPACITY). */
-	size_t count;
+	/** @brief Zephyr ring buffer managing the bounded circular message history. */
+	struct ring_buf rb;
+	/** @brief Backing byte storage for up to MIDIMON_FIFO_CAPACITY entries. */
+	uint8_t storage[MIDIMON_FIFO_STORAGE_BYTES];
 	/** @brief Monotonic revision counter incremented on every push or clear. */
 	uint32_t revision;
 };
@@ -98,7 +100,8 @@ int midimon_fifo_init(struct midimon_fifo *fifo);
  * @param fifo Pointer to the initialised FIFO context.
  * @param type Message category for display colour coding.
  * @param text Null-terminated message string to store.
- * @return 0 on success, or -EINVAL if @p fifo or @p text is NULL.
+ * @return 0 on success, -EINVAL if @p fifo or @p text is NULL, or -ENOSPC if
+ *         the underlying ring buffer could not accept the entry.
  */
 int midimon_fifo_push(struct midimon_fifo *fifo,
 		      enum midimon_msg_type type,

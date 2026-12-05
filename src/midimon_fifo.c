@@ -7,14 +7,19 @@
  * @file midimon_fifo.c
  * @author Jan-Willem Smaal <usenet@gispen.org>
  * @date 2026-12-03
- * @brief Thread-safe fixed-capacity 32-message FIFO implementation.
+ * @brief Thread-safe fixed-capacity 64-message FIFO backed by Zephyr ring_buf.
  */
 
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
+#include <zephyr/sys/ring_buffer.h>
+#include <zephyr/toolchain.h>
 
 #include "midimon_fifo.h"
+
+BUILD_ASSERT(MIDIMON_FIFO_STORAGE_BYTES <= RING_BUFFER_MAX_SIZE,
+	     "MIDIMON_FIFO_STORAGE_BYTES exceeds RING_BUFFER_MAX_SIZE");
 
 int midimon_fifo_init(struct midimon_fifo *fifo)
 {
@@ -24,6 +29,7 @@ int midimon_fifo_init(struct midimon_fifo *fifo)
 
 	memset(fifo, 0, sizeof(*fifo));
 	k_mutex_init(&fifo->lock);
+	ring_buf_init(&fifo->rb, sizeof(fifo->storage), fifo->storage);
 
 	return 0;
 }
@@ -32,26 +38,29 @@ int midimon_fifo_push(struct midimon_fifo *fifo,
 		      enum midimon_msg_type type,
 		      const char *text)
 {
-	size_t write_idx;
+	struct midimon_fifo_entry entry;
+	uint32_t written;
 
 	if ((fifo == NULL) || (text == NULL)) {
 		return -EINVAL;
 	}
 
+	memset(&entry, 0, sizeof(entry));
+	entry.type = type;
+	(void)snprintf(entry.text, sizeof(entry.text), "%s", text);
+
 	k_mutex_lock(&fifo->lock, K_FOREVER);
 
-	if (fifo->count < MIDIMON_FIFO_CAPACITY) {
-		write_idx = (fifo->head + fifo->count) % MIDIMON_FIFO_CAPACITY;
-		fifo->count++;
-	} else {
-		write_idx = fifo->head;
-		fifo->head = (fifo->head + 1U) % MIDIMON_FIFO_CAPACITY;
+	if (ring_buf_space_get(&fifo->rb) < sizeof(entry)) {
+		ring_buf_consume(&fifo->rb, sizeof(entry));
 	}
 
-	fifo->entries[write_idx].type = type;
-	(void)snprintf(fifo->entries[write_idx].text,
-		       sizeof(fifo->entries[write_idx].text),
-		       "%s", text);
+	written = ring_buf_put(&fifo->rb, (const uint8_t *)&entry, sizeof(entry));
+	if (written != sizeof(entry)) {
+		k_mutex_unlock(&fifo->lock);
+		return -ENOSPC;
+	}
+
 	fifo->revision++;
 
 	k_mutex_unlock(&fifo->lock);
@@ -66,8 +75,7 @@ void midimon_fifo_clear(struct midimon_fifo *fifo)
 	}
 
 	k_mutex_lock(&fifo->lock, K_FOREVER);
-	fifo->head = 0U;
-	fifo->count = 0U;
+	ring_buf_reset(&fifo->rb);
 	fifo->revision++;
 	k_mutex_unlock(&fifo->lock);
 }
@@ -90,7 +98,7 @@ uint32_t midimon_fifo_get_revision(struct midimon_fifo *fifo)
 int midimon_fifo_snapshot(struct midimon_fifo *fifo,
 			  struct midimon_fifo_snapshot *snapshot)
 {
-	size_t i;
+	uint32_t copied;
 
 	if ((fifo == NULL) || (snapshot == NULL)) {
 		return -EINVAL;
@@ -100,14 +108,11 @@ int midimon_fifo_snapshot(struct midimon_fifo *fifo,
 
 	k_mutex_lock(&fifo->lock, K_FOREVER);
 
-	snapshot->count = fifo->count;
+	copied = ring_buf_peek(&fifo->rb,
+			       (uint8_t *)snapshot->entries,
+			       sizeof(snapshot->entries));
+	snapshot->count = copied / sizeof(struct midimon_fifo_entry);
 	snapshot->revision = fifo->revision;
-	for (i = 0U; i < fifo->count; i++) {
-		size_t src_idx = (fifo->head + i) % MIDIMON_FIFO_CAPACITY;
-
-		memcpy(&snapshot->entries[i], &fifo->entries[src_idx],
-		       sizeof(snapshot->entries[i]));
-	}
 
 	k_mutex_unlock(&fifo->lock);
 
