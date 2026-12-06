@@ -1,0 +1,24 @@
+# Copyright 2026 Jan-Willem Smaal <usenet@gispen.org>
+# SPDX-License-Identifier: Apache-2.0
+#
+# West manifest for the midimon application.
+
+manifest:
+  self:
+    path: midimon
+
+  remotes:
+    - name: jw-smaal
+      url-base: git@github.com:jw-smaal
+
+  group-filter: [-babblesim, -optional, -testing]
+
+  projects:
+    - name: zephyr
+      remote: jw-smaal
+      revision: midimon-dev
+      import: true
+    - name: midi_clock
+      remote: jw-smaal
+      revision: main
+      path: modules/drivers/midi_clock
