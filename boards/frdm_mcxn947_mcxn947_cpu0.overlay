@@ -1,0 +1,42 @@
+/*
+ * Copyright 2026 Jan-Willem Smaal <usenet@gispen.org>
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/**
+ * @file frdm_mcxn947_mcxn947_cpu0.overlay
+ * @author Jan-Willem Smaal <usenet@gispen.org>
+ * @date 2026-12-05
+ * @brief Devicetree overlay for MIDI 1.0 monitor on NXP FRDM-MCXN947 (CPU0).
+ *
+ * Binds midi0 (zephyr,midi-uart) to LP_FLEXCOMM2 LPUART2 (PIO4_3 RX / PIO4_2 TX
+ * on Arduino D0/D1) at 31250 baud and binds midi_clock_meas_0
+ * (zephyr,midi-clock-meas) to CTIMER0 for hardware BPM measurement of incoming
+ * 0xF8 pulses. LP_FLEXCOMM2 operates concurrently with LPI2C2 (PIO4_0/PIO4_1)
+ * for the LCD-PAR-S035 GT911 touch controller.
+ * Board console remains on LP_FLEXCOMM4 LPUART4 (115200 baud).
+ */
+
+/ {
+	midi_clock_meas_0: midi-clock-meas-0 {
+		compatible = "zephyr,midi-clock-meas";
+		counter = <&ctimer0>;
+		ppqn = <24>;
+		status = "okay";
+	};
+};
+
+&flexcomm2_lpuart2 {
+	current-speed = <31250>;
+	status = "okay";
+
+	midi0: midi {
+		compatible = "zephyr,midi-uart";
+		ump-group = <0>;
+		status = "okay";
+	};
+};
+
+&ctimer0 {
+	status = "okay";
+};
