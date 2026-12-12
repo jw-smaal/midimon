@@ -6,8 +6,8 @@
 /**
  * @file midimon_midi.h
  * @author Jan-Willem Smaal <usenet@gispen.org>
- * @date 2026-12-03
- * @brief MIDI 1.0 serial receiver, message formatter, and RT clock BPM monitor.
+ * @date 2026-12-05
+ * @brief MIDI 1.0 UMP receiver and message formatter for the MIDI monitor.
  */
 
 #ifndef MIDIMON_MIDI_H_
@@ -17,16 +17,9 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <zephyr/device.h>
-#include <zephyr/drivers/midi/midi1_clock_meas_cntr.h>
 #include <zephyr/kernel.h>
 
 #include "midimon_fifo.h"
-
-/** @brief Stack size in bytes for the dedicated MIDI 1.0 RX parser thread. */
-#define MIDIMON_MIDI_THREAD_STACK_SIZE	2048U
-
-/** @brief Preemptive priority of the MIDI 1.0 RX parser thread (higher than main/LVGL). */
-#define MIDIMON_MIDI_THREAD_PRIORITY	K_PRIO_PREEMPT(0)
 
 /** @brief Timeout in milliseconds without 0xF8 pulses before RT clock is marked absent. */
 #define MIDIMON_RT_CLOCK_TIMEOUT_MS	500U
@@ -68,15 +61,13 @@ struct midimon_last_raw {
 };
 
 /**
- * @brief Encapsulated context for the MIDI monitor receiver and clock monitor.
+ * @brief Encapsulated context for the MIDI monitor UMP receiver.
  */
 struct midimon_midi_ctx {
-	/** @brief Bound midi1_serial Zephyr device. */
-	const struct device *serial_dev;
-	/** @brief Bound midi1_clock_meas_cntr Zephyr device. */
+	/** @brief Bound Zephyr MIDI device (zephyr,midi-uart). */
+	const struct device *midi_dev;
+	/** @brief Bound MIDI clock measurement device (zephyr,midi-clock-meas). */
 	const struct device *clock_meas_dev;
-	/** @brief Driver API table for @ref clock_meas_dev. */
-	const struct midi1_clock_meas_cntr_api *clock_meas_api;
 	/** @brief Destination 64-message FIFO receiving decoded non-clock messages. */
 	struct midimon_fifo *fifo;
 	/** @brief Mutex protecting RT clock presence and BPM fields. */
@@ -87,14 +78,18 @@ struct midimon_midi_ctx {
 	bool rt_clock_seen;
 	/** @brief Number of consecutive 0xF8 pulses since the last clock timeout. */
 	uint32_t pulses_since_resume;
-	/** @brief Latest valid flag reported by midi1_clock_meas_cntr. */
+	/** @brief Latest valid flag reported by midi_clock_meas. */
 	bool bpm_valid;
-	/** @brief Latest scaled BPM value (BPM * 100) clamped to uint16_t range. */
+	/** @brief Latest scaled BPM value (BPM * 100). */
 	uint16_t sbpm;
 	/** @brief Mutex protecting @ref last_raw. */
 	struct k_mutex raw_lock;
 	/** @brief Most recent non-clock RAW MIDI message and 3rd-byte value. */
 	struct midimon_last_raw last_raw;
+	/** @brief Mutex protecting @ref filter_rt shared with the UI thread. */
+	struct k_mutex filter_lock;
+	/** @brief True when Realtime and Active Sensing messages are filtered from the FIFO. */
+	bool filter_rt;
 	/** @brief True while accumulating payload bytes of an active SysEx message. */
 	bool sysex_active;
 	/** @brief Leading payload bytes captured for SysEx line preview. */
@@ -103,37 +98,22 @@ struct midimon_midi_ctx {
 	size_t sysex_preview_len;
 	/** @brief Total number of payload bytes received in the current SysEx message. */
 	size_t sysex_total_bytes;
-	/** @brief Dedicated Zephyr thread running midi1_serial_receiveparser(). */
-	struct k_thread rx_thread;
 };
 
 /**
- * @brief Initialise the MIDI monitor service and register midi1_serial callbacks.
+ * @brief Initialise the MIDI monitor service and register MIDI device callbacks.
  *
  * @param ctx Pointer to the MIDI monitor context to initialise.
- * @param serial_dev Ready midi1_serial device instance.
- * @param clock_meas_dev Ready midi1_clock_meas_cntr device instance.
+ * @param midi_dev Ready Zephyr MIDI device instance.
+ * @param clock_meas_dev Ready MIDI clock measurement device instance.
  * @param fifo Pointer to the initialised 64-message FIFO.
- * @return 0 on success, -EINVAL on NULL arguments, -ENODEV if a device is not
- *         ready, -ENOTSUP if the measurement API is missing, or a negative
- *         errno from callback registration.
+ * @return 0 on success, -EINVAL on NULL arguments, -ENODEV if a device is
+ *         not ready, or a negative errno from midi_set_ops().
  */
 int midimon_midi_init(struct midimon_midi_ctx *ctx,
-		      const struct device *serial_dev,
+		      const struct device *midi_dev,
 		      const struct device *clock_meas_dev,
 		      struct midimon_fifo *fifo);
-
-/**
- * @brief Start the background MIDI RX parser thread.
- *
- * @param ctx Pointer to the initialised MIDI monitor context.
- * @param stack Pointer to the thread stack memory allocated by the caller.
- * @param stack_size Size of @p stack in bytes.
- * @return 0 on success, or -EINVAL if @p ctx or @p stack is NULL.
- */
-int midimon_midi_start(struct midimon_midi_ctx *ctx,
-		       k_thread_stack_t *stack,
-		       size_t stack_size);
 
 /**
  * @brief Read the current MIDI Real-Time Clock presence and BPM status.
@@ -162,5 +142,17 @@ void midimon_midi_get_last_raw(struct midimon_midi_ctx *ctx,
  * @param ctx Pointer to the initialised MIDI monitor context.
  */
 void midimon_midi_clear_last_raw(struct midimon_midi_ctx *ctx);
+
+/**
+ * @brief Enable or disable filtering of Realtime and Active Sensing messages.
+ *
+ * When @p filter_rt is true, Realtime and Active Sensing messages are not
+ * pushed into the display FIFO. Incoming 0xF8 Timing Clock pulses continue to
+ * drive the BPM measurement regardless of this setting.
+ *
+ * @param ctx Pointer to the initialised MIDI monitor context.
+ * @param filter_rt True to filter Realtime messages from the FIFO, false to include them.
+ */
+void midimon_midi_set_rt_filter(struct midimon_midi_ctx *ctx, bool filter_rt);
 
 #endif /* MIDIMON_MIDI_H_ */

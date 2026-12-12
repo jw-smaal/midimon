@@ -29,10 +29,10 @@ Dependencies
 ------------
 
 This application requires the
-`zephyr-midi1 <https://github.com/jw-smaal/zephyr-midi1>`_ module for the
-MIDI 1.0 serial and clock measurement drivers. Install it in your Zephyr
-workspace (for example under ``modules/lib/midi1``) or point
-``ZEPHYR_EXTRA_MODULES`` to it.
+`zephyr-midi <https://github.com/jw-smaal/zephyr-midi>`_ module for the
+MIDI UART, UMP dispatcher, clock measurement, and harmonic libraries. Install
+it in your Zephyr workspace (for example under ``modules/lib/zephyr-midi``) or
+point ``ZEPHYR_EXTRA_MODULES`` to it.
 
 Hardware Connections
 --------------------

@@ -6,8 +6,9 @@
 /**
  * @file main.c
  * @author Jan-Willem Smaal <usenet@gispen.org>
- * @date 2026-12-03
- * @brief MIDI 1.0 monitor application for NXP FRDM-MCXE31B with LCD-PAR-S035.
+ * @date 2026-12-05
+ * @brief MIDI 1.0 monitor application for NXP FRDM boards with LCD-PAR-S035
+ *        using the Zephyr MIDI device driver API (UMP).
  */
 
 #include <errno.h>
@@ -39,8 +40,6 @@ struct midimon_app_ctx {
 	struct midimon_ui_ctx ui_ctx;
 };
 
-K_THREAD_STACK_DEFINE(midimon_rx_thread_stack, MIDIMON_MIDI_THREAD_STACK_SIZE);
-
 static void on_ui_clear_requested(void *user_data)
 {
 	struct midimon_app_ctx *ctx = (struct midimon_app_ctx *)user_data;
@@ -53,11 +52,22 @@ static void on_ui_clear_requested(void *user_data)
 	midimon_midi_clear_last_raw(&ctx->midi_ctx);
 }
 
+static void on_ui_rt_filter_changed(bool filter_rt, void *user_data)
+{
+	struct midimon_app_ctx *ctx = (struct midimon_app_ctx *)user_data;
+
+	if (ctx == NULL) {
+		return;
+	}
+
+	midimon_midi_set_rt_filter(&ctx->midi_ctx, filter_rt);
+}
+
 int main(void)
 {
 	static struct midimon_app_ctx app_ctx;
 	static struct midimon_fifo_snapshot fifo_snapshot;
-	const struct device *midi_serial_dev;
+	const struct device *midi_dev;
 	const struct device *clock_meas_dev;
 	struct midimon_clock_status clock_status;
 	struct midimon_last_raw last_raw;
@@ -73,11 +83,11 @@ int main(void)
 		return ret;
 	}
 
-	midi_serial_dev = DEVICE_DT_GET(DT_NODELABEL(midi1_serial_0));
-	clock_meas_dev = DEVICE_DT_GET(DT_NODELABEL(midi1_clock_meas_cntr_0));
+	midi_dev = DEVICE_DT_GET(DT_NODELABEL(midi0));
+	clock_meas_dev = DEVICE_DT_GET(DT_NODELABEL(midi_clock_meas_0));
 
 	ret = midimon_midi_init(&app_ctx.midi_ctx,
-				midi_serial_dev,
+				midi_dev,
 				clock_meas_dev,
 				&app_ctx.fifo);
 	if (ret < 0) {
@@ -85,21 +95,17 @@ int main(void)
 		return ret;
 	}
 
-	ret = midimon_ui_init(&app_ctx.ui_ctx, on_ui_clear_requested, &app_ctx);
+	ret = midimon_ui_init(&app_ctx.ui_ctx,
+			      on_ui_clear_requested,
+			      &app_ctx,
+			      on_ui_rt_filter_changed,
+			      &app_ctx);
 	if (ret < 0) {
 		LOG_ERR("MIDI monitor UI initialisation failed (err %d)", ret);
 		return ret;
 	}
 
-	ret = midimon_midi_start(&app_ctx.midi_ctx,
-				 midimon_rx_thread_stack,
-				 K_THREAD_STACK_SIZEOF(midimon_rx_thread_stack));
-	if (ret < 0) {
-		LOG_ERR("Failed to start MIDI RX thread (err %d)", ret);
-		return ret;
-	}
-
-	LOG_INF("MIDI 1.0 monitor running on LPUART2 (31250 baud)");
+	LOG_INF("MIDI 1.0 monitor (UMP) running on %s (31250 baud)", midi_dev->name);
 
 	while (true) {
 		midimon_midi_get_clock_status(&app_ctx.midi_ctx, &clock_status);

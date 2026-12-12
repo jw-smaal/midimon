@@ -6,7 +6,7 @@
 /**
  * @file midimon_ui.h
  * @author Jan-Willem Smaal <usenet@gispen.org>
- * @date 2026-12-03
+ * @date 2026-12-05
  * @brief LVGL MIDI monitor user interface for LCD-PAR-S035 (480x320).
  */
 
@@ -42,6 +42,14 @@
 typedef void (*midimon_ui_clear_cb_t)(void *user_data);
 
 /**
+ * @brief Callback invoked when the user toggles the Realtime filter touch button.
+ *
+ * @param filter_rt True when Realtime and Active Sensing messages should be filtered.
+ * @param user_data Opaque caller context pointer registered in midimon_ui_init().
+ */
+typedef void (*midimon_ui_rt_filter_cb_t)(bool filter_rt, void *user_data);
+
+/**
  * @brief Encapsulated LVGL state and widget handles for the MIDI monitor screen.
  */
 struct midimon_ui_ctx {
@@ -53,8 +61,12 @@ struct midimon_ui_ctx {
 	lv_obj_t *header_panel;
 	/** @brief Coloured indicator dot showing RT clock presence (RED or GREEN). */
 	lv_obj_t *rt_clock_dot;
-	/** @brief Label showing "RT CLOCK RX" status and calculated BPM. */
+	/** @brief Label showing "RT CLK" status and calculated BPM. */
 	lv_obj_t *rt_clock_label;
+	/** @brief Touch button toggling Realtime and Active Sensing log filtering. */
+	lv_obj_t *rt_filter_btn;
+	/** @brief Label inside the Realtime filter button. */
+	lv_obj_t *rt_filter_btn_label;
 	/** @brief Touch button toggling message viewport pause/resume. */
 	lv_obj_t *pause_btn;
 	/** @brief Label inside the pause/resume button. */
@@ -85,6 +97,12 @@ struct midimon_ui_ctx {
 	midimon_ui_clear_cb_t clear_cb;
 	/** @brief Opaque user data passed to @ref clear_cb. */
 	void *clear_user_data;
+	/** @brief Callback invoked when the Realtime filter button is toggled. */
+	midimon_ui_rt_filter_cb_t rt_filter_cb;
+	/** @brief Opaque user data passed to @ref rt_filter_cb. */
+	void *rt_filter_user_data;
+	/** @brief True when Realtime and Active Sensing messages are filtered from the viewport. */
+	bool filter_rt;
 	/** @brief True when automatic viewport updates are paused by the user. */
 	bool paused;
 	/** @brief True when a resume or clear event requires an immediate redraw. */
@@ -109,12 +127,16 @@ struct midimon_ui_ctx {
  * @param ctx Pointer to the UI context to initialise.
  * @param clear_cb Optional callback invoked when the CLEAR touch button is pressed.
  * @param clear_user_data Opaque user data passed to @p clear_cb.
+ * @param rt_filter_cb Optional callback invoked when the Realtime filter button is toggled.
+ * @param rt_filter_user_data Opaque user data passed to @p rt_filter_cb.
  * @return 0 on success, -EINVAL if @p ctx is NULL, -ENODEV if the display is
  *         not ready, or a negative errno from display_blanking_off().
  */
 int midimon_ui_init(struct midimon_ui_ctx *ctx,
 		    midimon_ui_clear_cb_t clear_cb,
-		    void *clear_user_data);
+		    void *clear_user_data,
+		    midimon_ui_rt_filter_cb_t rt_filter_cb,
+		    void *rt_filter_user_data);
 
 /**
  * @brief Update the RT CLOCK RX indicator and BPM readout in the header bar.

@@ -6,7 +6,7 @@
 /**
  * @file midimon_ui.c
  * @author Jan-Willem Smaal <usenet@gispen.org>
- * @date 2026-12-03
+ * @date 2026-12-05
  * @brief LVGL MIDI monitor screen implementation with colour-coded messages,
  *        bottom RAW hex display, and 0..127 3rd-byte level bar.
  */
@@ -17,7 +17,7 @@
 #include <lvgl.h>
 #include <lvgl_zephyr.h>
 #include <zephyr/drivers/display.h>
-#include <zephyr/drivers/midi/midi1.h>
+#include <zephyr/drivers/midi_clock/midi_clock_math.h>
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
 
@@ -28,7 +28,7 @@ LOG_MODULE_REGISTER(midimon_ui, CONFIG_LOG_DEFAULT_LEVEL);
 /** @brief Background colour (pure black, 24-bit RGB). */
 #define MIDIMON_UI_COLOR_BG		0x000000U
 
-/** @brief Primary monitor green and active RT clock colour (24-bit RGB). */
+/** @brief Primary monitor green colour (24-bit RGB). */
 #define MIDIMON_UI_COLOR_GREEN		0x00FF00U
 
 /** @brief Muted green colour for borders, scrollbar, and idle text (24-bit RGB). */
@@ -92,10 +92,13 @@ LOG_MODULE_REGISTER(midimon_ui, CONFIG_LOG_DEFAULT_LEVEL);
 #define MIDIMON_UI_CLOCK_LBL_X_OFS_PX	28
 
 /** @brief Width of the CLEAR touch button in pixels. */
-#define MIDIMON_UI_CLEAR_BTN_WIDTH_PX	76
+#define MIDIMON_UI_CLEAR_BTN_WIDTH_PX	68
 
 /** @brief Width of the PAUSE/RESUME touch button in pixels. */
-#define MIDIMON_UI_PAUSE_BTN_WIDTH_PX	86
+#define MIDIMON_UI_PAUSE_BTN_WIDTH_PX	78
+
+/** @brief Width of the Realtime filter touch button in pixels. */
+#define MIDIMON_UI_RT_BTN_WIDTH_PX	68
 
 /** @brief Height of header touch buttons in pixels. */
 #define MIDIMON_UI_BTN_HEIGHT_PX	32
@@ -110,7 +113,10 @@ LOG_MODULE_REGISTER(midimon_ui, CONFIG_LOG_DEFAULT_LEVEL);
 #define MIDIMON_UI_CLEAR_BTN_X_OFS_PX	(-8)
 
 /** @brief Horizontal offset of the PAUSE button from the right edge in pixels. */
-#define MIDIMON_UI_PAUSE_BTN_X_OFS_PX	(-92)
+#define MIDIMON_UI_PAUSE_BTN_X_OFS_PX	(-82)
+
+/** @brief Horizontal offset of the Realtime filter button from the right edge in pixels. */
+#define MIDIMON_UI_RT_BTN_X_OFS_PX	(-166)
 
 /** @brief Left margin of the footer RAW hex label in pixels. */
 #define MIDIMON_UI_RAW_LBL_X_OFS_PX	10
@@ -149,7 +155,7 @@ LOG_MODULE_REGISTER(midimon_ui, CONFIG_LOG_DEFAULT_LEVEL);
 #define MIDIMON_UI_BPM_TENTHS_PER_UNIT	10U
 
 /** @brief Divisor converting scaled BPM (x100) to tenths of a BPM (x10). */
-#define MIDIMON_UI_BPM_TENTH_DIV	(BPM_SCALE / MIDIMON_UI_BPM_TENTHS_PER_UNIT)
+#define MIDIMON_UI_BPM_TENTH_DIV	(MIDI_CLOCK_BPM_SCALE / MIDIMON_UI_BPM_TENTHS_PER_UNIT)
 
 /** @brief Half-up rounding offset when converting scaled BPM (x100) to tenths. */
 #define MIDIMON_UI_BPM_TENTH_ROUND	(MIDIMON_UI_BPM_TENTH_DIV / 2U)
@@ -164,7 +170,7 @@ LOG_MODULE_REGISTER(midimon_ui, CONFIG_LOG_DEFAULT_LEVEL);
 #define MIDIMON_UI_VAL_TEXT_LEN		8U
 
 /** @brief Placeholder text displayed when the 64-message FIFO is empty. */
-#define MIDIMON_UI_EMPTY_MSG		"Waiting for MIDI messages on LPUART2 (31250 baud)..."
+#define MIDIMON_UI_EMPTY_MSG		"Waiting for MIDI messages on MIDI IN (31250 baud)..."
 
 static uint32_t colour_for_msg_type(enum midimon_msg_type type)
 {
@@ -251,6 +257,52 @@ static void style_header_button(lv_obj_t *btn, lv_obj_t *label, const char *text
 	lv_obj_center(label);
 }
 
+static void apply_rt_filter_button_visual_locked(struct midimon_ui_ctx *ctx)
+{
+	if (ctx->filter_rt) {
+		update_label_if_changed(ctx->rt_filter_btn_label, "RT: OFF");
+		lv_obj_set_style_bg_color(ctx->rt_filter_btn,
+					  lv_color_hex(MIDIMON_UI_COLOR_GREEN_DARK),
+					  LV_PART_MAIN);
+		lv_obj_set_style_border_color(ctx->rt_filter_btn,
+					      lv_color_hex(MIDIMON_UI_COLOR_GREEN),
+					      LV_PART_MAIN);
+	} else {
+		update_label_if_changed(ctx->rt_filter_btn_label, "RT: ON");
+		lv_obj_set_style_bg_color(ctx->rt_filter_btn,
+					  lv_color_hex(MIDIMON_UI_COLOR_BG),
+					  LV_PART_MAIN);
+		lv_obj_set_style_border_color(ctx->rt_filter_btn,
+					      lv_color_hex(MIDIMON_UI_COLOR_GREEN_DIM),
+					      LV_PART_MAIN);
+	}
+}
+
+static void rt_filter_btn_event_cb(lv_event_t *e)
+{
+	struct midimon_ui_ctx *ctx = (struct midimon_ui_ctx *)lv_event_get_user_data(e);
+
+	if (ctx == NULL) {
+		return;
+	}
+
+	if (ctx->filter_rt) {
+		ctx->filter_rt = false;
+		LOG_INF("MIDI Realtime scroll filter disabled");
+	} else {
+		ctx->filter_rt = true;
+		LOG_INF("MIDI Realtime scroll filter enabled");
+	}
+
+	apply_rt_filter_button_visual_locked(ctx);
+
+	if (ctx->rt_filter_cb != NULL) {
+		ctx->rt_filter_cb(ctx->filter_rt, ctx->rt_filter_user_data);
+	}
+
+	ctx->force_log_refresh = true;
+}
+
 static void apply_pause_button_visual_locked(struct midimon_ui_ctx *ctx)
 {
 	if (ctx->paused) {
@@ -328,17 +380,17 @@ static void render_clock_locked(struct midimon_ui_ctx *ctx,
 			uint32_t bpm_frac = bpm_tenths % MIDIMON_UI_BPM_TENTHS_PER_UNIT;
 
 			(void)snprintf(header_text, sizeof(header_text),
-				       "RT CLOCK RX  %03u.%01u BPM",
+				       "RT CLK  %03u.%01u BPM",
 				       (unsigned int)bpm_whole,
 				       (unsigned int)bpm_frac);
 		} else {
 			(void)snprintf(header_text, sizeof(header_text),
-				       "RT CLOCK RX  SYNCING...");
+				       "RT CLK  SYNCING...");
 		}
 	} else {
 		colour = MIDIMON_UI_COLOR_RED;
 		(void)snprintf(header_text, sizeof(header_text),
-			       "RT CLOCK RX  NO CLOCK");
+			       "RT CLK  NO CLOCK");
 	}
 
 	lv_obj_set_style_bg_color(ctx->rt_clock_dot, lv_color_hex(colour), LV_PART_MAIN);
@@ -440,6 +492,13 @@ static void build_screen_locked(struct midimon_ui_ctx *ctx)
 	ctx->rt_clock_label = lv_label_create(ctx->header_panel);
 	lv_obj_set_style_text_font(ctx->rt_clock_label, &lv_font_montserrat_16, LV_PART_MAIN);
 	lv_obj_align(ctx->rt_clock_label, LV_ALIGN_LEFT_MID, MIDIMON_UI_CLOCK_LBL_X_OFS_PX, 0);
+
+	ctx->rt_filter_btn = lv_button_create(ctx->header_panel);
+	ctx->rt_filter_btn_label = lv_label_create(ctx->rt_filter_btn);
+	style_header_button(ctx->rt_filter_btn, ctx->rt_filter_btn_label, "RT: ON",
+			    MIDIMON_UI_RT_BTN_WIDTH_PX, MIDIMON_UI_RT_BTN_X_OFS_PX);
+	lv_obj_add_event_cb(ctx->rt_filter_btn, rt_filter_btn_event_cb, LV_EVENT_CLICKED, ctx);
+	apply_rt_filter_button_visual_locked(ctx);
 
 	ctx->pause_btn = lv_button_create(ctx->header_panel);
 	ctx->pause_btn_label = lv_label_create(ctx->pause_btn);
@@ -544,7 +603,9 @@ static void build_screen_locked(struct midimon_ui_ctx *ctx)
 
 int midimon_ui_init(struct midimon_ui_ctx *ctx,
 		    midimon_ui_clear_cb_t clear_cb,
-		    void *clear_user_data)
+		    void *clear_user_data,
+		    midimon_ui_rt_filter_cb_t rt_filter_cb,
+		    void *rt_filter_user_data)
 {
 	int ret;
 
@@ -555,6 +616,9 @@ int midimon_ui_init(struct midimon_ui_ctx *ctx,
 	memset(ctx, 0, sizeof(*ctx));
 	ctx->clear_cb = clear_cb;
 	ctx->clear_user_data = clear_user_data;
+	ctx->rt_filter_cb = rt_filter_cb;
+	ctx->rt_filter_user_data = rt_filter_user_data;
+	ctx->filter_rt = false;
 
 	ctx->display_dev = DEVICE_DT_GET(DT_CHOSEN(zephyr_display));
 	if (!device_is_ready(ctx->display_dev)) {
@@ -643,10 +707,20 @@ bool midimon_ui_needs_log_refresh(struct midimon_ui_ctx *ctx,
 	return needed;
 }
 
+static bool is_rt_entry_type(enum midimon_msg_type type)
+{
+	if ((type == MIDIMON_MSG_REALTIME) || (type == MIDIMON_MSG_ACTIVE_SENSING)) {
+		return true;
+	}
+
+	return false;
+}
+
 void midimon_ui_update_messages(struct midimon_ui_ctx *ctx,
 				const struct midimon_fifo_snapshot *snapshot)
 {
 	size_t i;
+	size_t row_idx = 0U;
 	int32_t scroll_bottom;
 
 	if ((ctx == NULL) || (snapshot == NULL)) {
@@ -655,45 +729,53 @@ void midimon_ui_update_messages(struct midimon_ui_ctx *ctx,
 
 	lvgl_lock();
 
-	if (snapshot->count == 0U) {
-		set_obj_visible(ctx->empty_label, true);
-		for (i = 0U; i < MIDIMON_FIFO_CAPACITY; i++) {
-			set_obj_visible(ctx->row_labels[i], false);
+	for (i = 0U; i < snapshot->count; i++) {
+		const struct midimon_fifo_entry *entry = &snapshot->entries[i];
+		lv_obj_t *row;
+
+		if (ctx->filter_rt && is_rt_entry_type(entry->type)) {
+			continue;
 		}
+
+		row = ctx->row_labels[row_idx];
+		if ((!ctx->row_colour_valid[row_idx]) ||
+		    (ctx->row_types[row_idx] != entry->type)) {
+			uint32_t colour = colour_for_msg_type(entry->type);
+
+			lv_obj_set_style_text_color(row, lv_color_hex(colour), LV_PART_MAIN);
+			ctx->row_types[row_idx] = entry->type;
+			ctx->row_colour_valid[row_idx] = true;
+		}
+		update_label_if_changed(row, entry->text);
+		set_obj_visible(row, true);
+		row_idx++;
+	}
+
+	for (i = row_idx; i < MIDIMON_FIFO_CAPACITY; i++) {
+		set_obj_visible(ctx->row_labels[i], false);
+	}
+
+	if (row_idx == 0U) {
+		set_obj_visible(ctx->empty_label, true);
+		lv_obj_update_layout(ctx->log_cont);
+		lv_obj_scroll_to_y(ctx->log_cont, 0, LV_ANIM_OFF);
 	} else {
 		set_obj_visible(ctx->empty_label, false);
-		for (i = 0U; i < MIDIMON_FIFO_CAPACITY; i++) {
-			if (i < snapshot->count) {
-				const struct midimon_fifo_entry *entry = &snapshot->entries[i];
-				lv_obj_t *row = ctx->row_labels[i];
-
-				if ((!ctx->row_colour_valid[i]) ||
-				    (ctx->row_types[i] != entry->type)) {
-					uint32_t colour = colour_for_msg_type(entry->type);
-
-					lv_obj_set_style_text_color(row, lv_color_hex(colour),
-								    LV_PART_MAIN);
-					ctx->row_types[i] = entry->type;
-					ctx->row_colour_valid[i] = true;
-				}
-				update_label_if_changed(row, entry->text);
-				set_obj_visible(row, true);
-			} else {
-				set_obj_visible(ctx->row_labels[i], false);
-			}
-		}
 	}
 
 	ctx->last_rendered_revision = snapshot->revision;
 	ctx->force_log_refresh = false;
 
-	if (!ctx->paused) {
+	if ((!ctx->paused) && (row_idx > 0U)) {
 		lv_obj_update_layout(ctx->log_cont);
 		scroll_bottom = lv_obj_get_scroll_bottom(ctx->log_cont);
-		if (scroll_bottom > 0) {
-			lv_obj_scroll_to_y(ctx->log_cont,
-					   lv_obj_get_scroll_y(ctx->log_cont) + scroll_bottom,
-					   LV_ANIM_OFF);
+		if (scroll_bottom != 0) {
+			int32_t target_y = lv_obj_get_scroll_y(ctx->log_cont) + scroll_bottom;
+
+			if (target_y < 0) {
+				target_y = 0;
+			}
+			lv_obj_scroll_to_y(ctx->log_cont, target_y, LV_ANIM_OFF);
 		}
 	}
 
