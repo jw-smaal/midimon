@@ -561,7 +561,7 @@ static void handle_sysex7(struct midimon_midi_ctx *ctx, const struct midi_ump um
 	uint8_t sx_status;
 	int count;
 
-	count = midi1_ump_sysex7_unpack(ump, payload, sizeof(payload));
+	count = midi1_ump_sysex7_unpack(ump, payload);
 	if (count < 0) {
 		return;
 	}
