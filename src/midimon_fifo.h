@@ -19,10 +19,11 @@
 #include <zephyr/sys/ring_buffer.h>
 
 /** @brief Maximum number of MIDI messages retained in the FIFO history. */
-#define MIDIMON_FIFO_CAPACITY		64U
+#define MIDIMON_FIFO_CAPACITY		100U
 
 /** @brief Maximum length in bytes of a single formatted message line, including NUL. */
-#define MIDIMON_FIFO_LINE_MAX_LEN	56U
+#define MIDIMON_FIFO_LINE_MAX_LEN	70U
+/* #define MIDIMON_FIFO_LINE_MAX_LEN	56U */
 
 /**
  * @brief MIDI 1.0 message category used for display colour coding.

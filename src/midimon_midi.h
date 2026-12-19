@@ -25,7 +25,9 @@
 #define MIDIMON_RT_CLOCK_TIMEOUT_MS	500U
 
 /** @brief Maximum number of SysEx payload bytes rendered in a single summary line. */
-#define MIDIMON_SYSEX_PREVIEW_BYTES	6U
+// #define MIDIMON_SYSEX_PREVIEW_BYTES	6U 
+//#define MIDIMON_SYSEX_PREVIEW_BYTES	24U
+#define MIDIMON_SYSEX_PREVIEW_BYTES	36U
 
 /** @brief Maximum length in bytes of the formatted RAW hex string, including NUL. */
 #define MIDIMON_RAW_HEX_MAX_LEN		36U
